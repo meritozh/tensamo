@@ -1,2 +1,7 @@
 .nsh/
 target/
+apple/build/
+engines/bin/
+engines/splash-bundle/
+engines/tensa-host/target/
+.DS_Store

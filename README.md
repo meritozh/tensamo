@@ -26,6 +26,28 @@ nsh check && nsh build && nsh test
 nsh run --target macos
 ```
 
+## Shipping with `apple-ship`
+
+Tensamo is pre-configured for [`apple-ship`](https://github.com/meritozh/apple-ship) (`apple-ship.toml`, `packaging/developer-id.entitlements`, `scripts/prepare-icon.sh`, and `nsh.json` macOS metadata):
+
+```bash
+# Detect pinned NSH CLI version (v0.9.0)
+apple-ship nsh-version
+
+# Signed macOS hot-reload dev session (uses temp keychain from your vault)
+apple-ship dev
+
+# Build, sign, install, and launch locally on macOS
+apple-ship deploy --platform macos
+
+# Build, Developer ID sign, create DMG, notarize, and staple locally
+apple-ship ship --platform macos --channel developer-id
+
+# Configure GitHub Actions CI workflow & release via tag
+apple-ship setup --platform macos --channel developer-id
+apple-ship release patch
+```
+
 ## Building & Packaging Real Engines (Optional)
 
 1. **Build linked Tensa host** (requires Apple Xcode Metal Toolchain):

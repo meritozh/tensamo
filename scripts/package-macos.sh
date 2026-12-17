@@ -4,6 +4,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+echo "==> Staging macOS HIG app icon..."
+"$ROOT/scripts/prepare-icon.sh" macos
+
 echo "==> Packaging Tensamo.app with nsh..."
 nsh package --target macos --arch arm64
 

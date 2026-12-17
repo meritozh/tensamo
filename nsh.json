@@ -4,10 +4,16 @@
   "version": "0.1.0",
   "build": 1,
   "nsh": ">=0.9, <0.10",
+  "icon": "apple/build/app-icon.png",
   "appearance": "system",
   "theme": "src/ui/theme.json",
   "macos": {
-    "activationPolicy": "accessory"
+    "activationPolicy": "accessory",
+    "infoPlist": {
+      "LSApplicationCategoryType": "public.app-category.developer-tools",
+      "NSHumanReadableCopyright": "Copyright © 2026 Tensamo",
+      "NSLocalNetworkUsageDescription": "Tensamo uses the local network when Network access mode is enabled to serve local AI models to devices on your LAN."
+    }
   },
   "application": {
     "quitMode": "explicit"

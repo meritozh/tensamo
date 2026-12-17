@@ -1,0 +1,13 @@
+# apple-ship project manifest for Tensamo (macOS NSH app).
+#
+# Commands:
+#   apple-ship dev                                           # signed hot-reload dev session
+#   apple-ship deploy --platform macos                       # build, sign & install locally
+#   apple-ship ship --platform macos --channel developer-id  # build, sign, DMG, notarize & staple
+#   apple-ship setup --platform macos --channel developer-id # configure GitHub Actions CI
+#   apple-ship release patch                                 # bump nsh.json version+build, tag & push
+
+[hooks]
+pre_build_macos = [
+  "./scripts/prepare-icon.sh macos",
+]
