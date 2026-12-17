@@ -50,8 +50,6 @@ pub struct LiveHardwareStatus {
     pub thermal_state: String,
     /// `"normal"`, `"warning"`, or `"critical"`.
     pub memory_pressure: String,
-    /// First private LAN IPv4 address if available.
-    pub lan_ip: Option<String>,
 }
 
 static CACHED_PROFILE: OnceLock<HardwareProfile> = OnceLock::new();
@@ -132,25 +130,7 @@ pub fn probe_live() -> LiveHardwareStatus {
     LiveHardwareStatus {
         thermal_state,
         memory_pressure,
-        lan_ip: detect_lan_ipv4(),
     }
-}
-
-pub fn detect_lan_ipv4() -> Option<String> {
-    for iface in ["en0", "en1", "en2", "bridge0"] {
-        if let Ok(out) = Command::new("/usr/sbin/ipconfig")
-            .args(["getifaddr", iface])
-            .output()
-        {
-            if out.status.success() {
-                let ip = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                if !ip.is_empty() && !ip.starts_with("127.") {
-                    return Some(ip);
-                }
-            }
-        }
-    }
-    None
 }
 
 fn read_macos_version() -> String {

@@ -1,16 +1,15 @@
 import { Clipboard, Storage, computed, setColorScheme, signal } from "nsh";
 import { Application } from "nsh/desktop";
 import {
-  Agents,
   Engines,
   Hardware,
-  Keychain,
+  Magpie,
   Models,
   type EngineAvailability,
   type HardwareProfile,
   type LiveHardwareStatus,
+  type MagpieStatus,
   type SupervisorSnapshot,
-  type TerminalApp,
 } from "tensamo-native";
 import {
   CURATED_MODELS,
@@ -38,7 +37,6 @@ import {
 
 export type ScreenId = "main" | "settings" | "logs";
 export type ThemeSetting = "system" | "light" | "dark";
-export type AccessMode = "local" | "network";
 export type DerivedPhase =
   | "stopped"
   | "loading"
@@ -108,6 +106,17 @@ const DEFAULT_AVAIL: EngineAvailability = {
   splashNote: "",
 };
 
+const DEFAULT_MAGPIE: MagpieStatus = {
+  installed: false,
+  running: false,
+  version: "",
+  gatewayUrl: "http://127.0.0.1:3425",
+  binaryPath: "",
+  providerRegistered: false,
+  activeModelSlug: "",
+  lastError: "",
+};
+
 const EMPTY_METRICS: LiveMetrics = {
   memoryUsedBytes: 0,
   memoryBudgetBytes: 0,
@@ -132,28 +141,24 @@ const hardwareSig = signal<HardwareProfile>(DEFAULT_HW);
 const liveHwSig = signal<LiveHardwareStatus>({
   thermalState: "nominal",
   memoryPressure: "normal",
-  lanIp: null,
 });
 const availabilitySig = signal<EngineAvailability>(DEFAULT_AVAIL);
+const magpieSig = signal<MagpieStatus>(DEFAULT_MAGPIE);
 const modelsSig = signal<ModelDescriptor[]>(CURATED_MODELS);
-const terminalsSig = signal<TerminalApp[]>([]);
 
-// User settings
+// User settings (zero external ports, zero LAN bind, zero Keychain secrets!)
 const engineSig = signal<EngineId>("splash");
 const simulatedSig = signal<boolean>(true);
+const magpieAutoSyncSig = signal<boolean>(true);
 const selectedModelIdSig = signal<string>(CURATED_MODELS[0].id);
 const goalSig = signal<WorkloadGoal>("solo");
 const tuningSig = signal<TuningConfig>(
   defaultTuningForHardware(DEFAULT_HW, "splash", CURATED_MODELS[0], "solo"),
 );
-const accessSig = signal<AccessMode>("local");
-const portSig = signal<number>(8000);
 const idleMinutesSig = signal<number>(10);
 const offlineSig = signal<boolean>(true);
 const themeSig = signal<ThemeSetting>("system");
-const terminalIdSig = signal<string>("com.apple.Terminal");
 const launchAtLoginSig = signal<boolean>(false);
-const apiKeyMaskSig = signal<string>("");
 const settingsDirtySig = signal<boolean>(false);
 
 // Runtime & telemetry
@@ -162,14 +167,16 @@ const supervisorSig = signal<SupervisorSnapshot>({
   engine: "splash",
   modelId: "",
   simulated: true,
-  host: "127.0.0.1",
-  port: 8000,
+  internalPort: 0,
   pid: 0,
   loadStage: "",
   loadProgress: 0,
   startedAtMs: 0,
   lastError: "",
   logCount: 0,
+  magpieSynced: false,
+  magpieModelSlug: "",
+  magpieError: "",
 });
 const metricsSig = signal<LiveMetrics>(EMPTY_METRICS);
 const logsSig = signal<string[]>([]);
@@ -187,7 +194,6 @@ const nowTickSig = signal<number>(Date.now());
 let initialized = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
-let cachedApiKey: string | null = null;
 let lastCompletedCount = 0;
 
 // --- Exported read accessors ---
@@ -200,22 +206,19 @@ export const setScreen = (s: ScreenId) => {
 export const hardware = () => hardwareSig();
 export const liveHardware = () => liveHwSig();
 export const engineAvailability = () => availabilitySig();
+export const magpieStatus = () => magpieSig();
 export const models = () => modelsSig();
-export const terminals = () => terminalsSig();
 
 export const activeEngine = () => engineSig();
 export const simulatedMode = () => simulatedSig();
+export const magpieAutoSync = () => magpieAutoSyncSig();
 export const selectedModelId = () => selectedModelIdSig();
 export const workloadGoal = () => goalSig();
 export const activeTuning = () => tuningSig();
-export const accessMode = () => accessSig();
-export const serverPort = () => portSig();
 export const idleUnloadMinutes = () => idleMinutesSig();
 export const offlineMode = () => offlineSig();
 export const themeSetting = () => themeSig();
-export const preferredTerminalId = () => terminalIdSig();
 export const launchAtLogin = () => launchAtLoginSig();
-export const apiKeyMask = () => apiKeyMaskSig();
 export const settingsDirty = () => settingsDirtySig();
 
 export const supervisor = () => supervisorSig();
@@ -259,20 +262,11 @@ export const isServerRunning = computed<boolean>(() => {
   return p === "ready" || p === "generating" || p === "released" || p === "restoring";
 });
 
-export const serverAddress = computed<string>(() => {
+/** Model identifier exposed through Magpie's unified gateway (`tensamo/<model>`). */
+export const magpieModelSlug = computed<string>(() => {
   const sup = supervisorSig();
-  const port = isServerRunning() ? sup.port : portSig();
-  if (accessSig() === "network") {
-    const ip = liveHwSig().lanIp;
-    if (ip) return `${ip}:${port}`;
-  }
-  return `127.0.0.1:${port}`;
-});
-
-export const serverBaseUrl = computed<string>(() => {
-  const sup = supervisorSig();
-  const port = isServerRunning() ? sup.port : portSig();
-  return `http://127.0.0.1:${port}`;
+  if (sup.magpieModelSlug) return sup.magpieModelSlug;
+  return `tensamo/${selectedModel().id}`;
 });
 
 export const currentModelBenchmarks = computed<BenchmarkMeasurement[]>(() => {
@@ -291,6 +285,22 @@ export function showNotice(msg: string) {
   }, 4200);
 }
 
+// --- Internal loopback helper (never exposed as user-facing API) ---
+function internalBaseUrl(): string {
+  const port = supervisorSig().internalPort;
+  return `http://127.0.0.1:${port}`;
+}
+
+function internalHeaders(jsonBody = false): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (jsonBody) h["Content-Type"] = "application/json";
+  try {
+    const tok = Engines.internalToken();
+    if (tok) h.Authorization = `Bearer ${tok}`;
+  } catch {}
+  return h;
+}
+
 // --- Initialization & persistence ---
 export function initStore() {
   if (initialized) return;
@@ -298,7 +308,6 @@ export function initStore() {
 
   refreshHardwareAndModels();
   void loadPersistedState();
-  void syncKeychainMask();
   void Application.launchAtLogin()
     .then((v) => launchAtLoginSig.set(v))
     .catch(() => {});
@@ -317,8 +326,7 @@ export function initStore() {
 
 export function refreshHardwareAndModels() {
   try {
-    const hw = Hardware.probe();
-    hardwareSig.set(hw);
+    hardwareSig.set(Hardware.probe());
   } catch {}
   try {
     liveHwSig.set(Hardware.liveStatus());
@@ -327,18 +335,17 @@ export function refreshHardwareAndModels() {
     availabilitySig.set(Engines.availability());
   } catch {}
   try {
+    magpieSig.set(Magpie.status());
+  } catch {}
+  try {
     const local = Models.scanLocal();
     const merged = mergeLocalAndCatalog(local);
     modelsSig.set(merged);
-    // Keep current selection if still valid; else default to first model
     if (!merged.some((m) => m.id === selectedModelIdSig())) {
       const preferred =
         merged.find((m) => m.id.includes("Qwen4")) ?? merged[0];
       if (preferred) selectedModelIdSig.set(preferred.id);
     }
-  } catch {}
-  try {
-    terminalsSig.set(Agents.listTerminals());
   } catch {}
   try {
     supervisorSig.set(Engines.status());
@@ -352,26 +359,25 @@ async function loadPersistedState() {
       const saved = JSON.parse(raw) as Partial<{
         engine: EngineId;
         simulated: boolean;
+        magpieAutoSync: boolean;
         modelId: string;
         goal: WorkloadGoal;
         tuning: TuningConfig;
-        access: AccessMode;
-        port: number;
         idleMinutes: number;
         offline: boolean;
         theme: ThemeSetting;
         locale: LocaleSetting;
-        terminalId: string;
       }>;
       if (saved.engine === "tensa" || saved.engine === "splash") engineSig.set(saved.engine);
       if (typeof saved.simulated === "boolean") simulatedSig.set(saved.simulated);
+      if (typeof saved.magpieAutoSync === "boolean") {
+        magpieAutoSyncSig.set(saved.magpieAutoSync);
+      }
       if (saved.modelId && modelsSig().some((m) => m.id === saved.modelId)) {
         selectedModelIdSig.set(saved.modelId);
       }
       if (saved.goal) goalSig.set(saved.goal);
       if (saved.tuning) tuningSig.set({ ...tuningSig(), ...saved.tuning });
-      if (saved.access === "local" || saved.access === "network") accessSig.set(saved.access);
-      if (typeof saved.port === "number" && saved.port >= 1024) portSig.set(saved.port);
       if (typeof saved.idleMinutes === "number") idleMinutesSig.set(saved.idleMinutes);
       if (typeof saved.offline === "boolean") offlineSig.set(saved.offline);
       if (saved.theme) {
@@ -379,7 +385,6 @@ async function loadPersistedState() {
         setColorScheme(saved.theme);
       }
       if (saved.locale) setLocaleSetting(saved.locale);
-      if (saved.terminalId) terminalIdSig.set(saved.terminalId);
     }
   } catch {}
 
@@ -398,16 +403,14 @@ function persistSettings() {
   const payload = {
     engine: engineSig(),
     simulated: simulatedSig(),
+    magpieAutoSync: magpieAutoSyncSig(),
     modelId: selectedModelIdSig(),
     goal: goalSig(),
     tuning: tuningSig(),
-    access: accessSig(),
-    port: portSig(),
     idleMinutes: idleMinutesSig(),
     offline: offlineSig(),
     theme: themeSig(),
     locale: localeSetting(),
-    terminalId: terminalIdSig(),
   };
   void Storage.setItem(STORAGE_KEY, JSON.stringify(payload)).catch(() => {});
 }
@@ -416,34 +419,13 @@ function persistBenchmarks(results: BenchmarkMeasurement[]) {
   void Storage.setItem(BENCH_KEY, JSON.stringify(results.slice(0, 30))).catch(() => {});
 }
 
-async function syncKeychainMask() {
-  try {
-    const key = Keychain.getApiKey();
-    cachedApiKey = key;
-    apiKeyMaskSig.set(key ? maskKey(key) : "");
-  } catch {
-    cachedApiKey = null;
-    apiKeyMaskSig.set("");
-  }
-}
-
-function maskKey(k: string): string {
-  if (k.length <= 8) return "sk-••••";
-  return `${k.slice(0, 3)}••••${k.slice(-4)}`;
-}
-
 // --- Settings mutators ---
 export function selectEngine(next: EngineId) {
   if (engineSig() === next) return;
-  const wasRunning = isServerRunning();
-  if (wasRunning) {
+  if (isServerRunning()) {
     stopServer(false);
   }
   engineSig.set(next);
-  // Adjust default port when switching between Tensa (8420) and Splash (8000) if at default
-  if (next === "tensa" && portSig() === 8000) portSig.set(8420);
-  if (next === "splash" && portSig() === 8420) portSig.set(8000);
-  // Recalculate optimal defaults for this engine on this Mac
   tuningSig.set(defaultTuningForHardware(hardwareSig(), next, selectedModel(), goalSig()));
   settingsDirtySig.set(false);
   persistSettings();
@@ -455,10 +437,15 @@ export function setSimulatedMode(enabled: boolean) {
   persistSettings();
 }
 
+export function setMagpieAutoSync(enabled: boolean) {
+  magpieAutoSyncSig.set(enabled);
+  if (isServerRunning()) settingsDirtySig.set(true);
+  persistSettings();
+}
+
 export function selectModel(modelId: string) {
   selectedModelIdSig.set(modelId);
   const m = selectedModel();
-  // Auto-align engine recommendation when a model only supports one engine natively
   if (!simulatedSig() && m.supportedEngines.length === 1 && m.supportedEngines[0] !== engineSig()) {
     engineSig.set(m.supportedEngines[0]);
   }
@@ -486,8 +473,6 @@ export function applyRecommendedConfig() {
   const rec = recommendation();
   if (rec.winner !== engineSig()) {
     engineSig.set(rec.winner);
-    if (rec.winner === "tensa" && portSig() === 8000) portSig.set(8420);
-    if (rec.winner === "splash" && portSig() === 8420) portSig.set(8000);
   }
   const best = rec.winner === "tensa" ? rec.tensa.tuning : rec.splash.tuning;
   tuningSig.set({ ...best });
@@ -508,22 +493,6 @@ export function applyBestMeasuredConfig() {
   if (isServerRunning()) {
     void restartServer();
   }
-}
-
-export function setAccessMode(mode: AccessMode) {
-  accessSig.set(mode);
-  if (mode === "network" && !cachedApiKey) {
-    rotateApiKey();
-  }
-  if (isServerRunning()) settingsDirtySig.set(true);
-  persistSettings();
-}
-
-export function setServerPort(port: number) {
-  if (!Number.isFinite(port) || port < 1024 || port > 65535) return;
-  portSig.set(Math.floor(port));
-  if (isServerRunning()) settingsDirtySig.set(true);
-  persistSettings();
 }
 
 export function setIdleUnloadMinutes(min: number) {
@@ -555,11 +524,6 @@ export function setAppLocale(next: LocaleSetting) {
   persistSettings();
 }
 
-export function setPreferredTerminal(id: string) {
-  terminalIdSig.set(id);
-  persistSettings();
-}
-
 export async function toggleLaunchAtLogin(enabled: boolean) {
   try {
     await Application.setLaunchAtLogin(enabled);
@@ -570,50 +534,79 @@ export async function toggleLaunchAtLogin(enabled: boolean) {
   }
 }
 
-export function rotateApiKey() {
+// --- Magpie actions ---
+export function copyMagpieModelSlug() {
+  const slug = magpieModelSlug();
+  void Clipboard.writeText(slug).then(() => showNotice(t("noticeCopiedSlug", { slug })));
+}
+
+export function syncMagpieNow() {
   try {
-    const key = Keychain.generateApiKey();
-    cachedApiKey = key;
-    apiKeyMaskSig.set(maskKey(key));
-    showNotice(t("noticeKeyCreated"));
+    const slug = Magpie.syncNow();
+    supervisorSig.set(Engines.status());
+    magpieSig.set(Magpie.status());
+    showNotice(t("noticeMagpieSynced", { slug }));
   } catch (e) {
     showNotice(String(e));
   }
 }
 
-export function copyApiKey() {
-  if (!cachedApiKey) return;
-  void Clipboard.writeText(cachedApiKey).then(() => showNotice(t("noticeCopiedKey")));
+export function openMagpieApp() {
+  try {
+    Magpie.openApp();
+    setTimeout(() => {
+      try {
+        magpieSig.set(Magpie.status());
+      } catch {}
+    }, 800);
+  } catch (e) {
+    showNotice(String(e));
+  }
 }
 
-export function copyServerUrl() {
-  const url = `http://${serverAddress()}/v1`;
-  void Clipboard.writeText(url).then(() => showNotice(t("noticeCopiedUrl")));
+export async function assignMagpieAgent(agent: "claude" | "codex" | "opencode" | "pi") {
+  if (!isServerRunning()) {
+    const ok = startServer();
+    if (!ok) {
+      showNotice(t("agentNeedServer", { agent }));
+      return;
+    }
+    await waitUntilReady(6000);
+    // Ensure provider is synced before assigning agent in Magpie
+    if (magpieAutoSyncSig() && !supervisorSig().magpieSynced) {
+      try {
+        Magpie.syncNow();
+      } catch {}
+    }
+  }
+  try {
+    const slug = Magpie.assignAgent(agent, selectedModel().id);
+    showNotice(t("agentAssigned", { agent, slug }));
+  } catch (e) {
+    showNotice(String(e));
+  }
 }
 
 // --- Engine lifecycle ---
-export function startServer(overrideTuning?: TuningConfig): boolean {
+export function startServer(overrideTuning?: TuningConfig, syncOverride?: boolean): boolean {
   const model = selectedModel();
   const tuning = overrideTuning ?? tuningSig();
   const eng = engineSig();
   const sim = simulatedSig();
-  const host = accessSig() === "network" ? "0.0.0.0" : "127.0.0.1";
-  const apiKey = accessSig() === "network" ? cachedApiKey : null;
+  const effectiveContext = recommendation().active.memory.effectiveContext;
 
   try {
     const snap = Engines.start({
       engine: eng,
       simulated: sim,
+      syncMagpie: syncOverride ?? magpieAutoSyncSig(),
       modelId: model.id,
       modelPath: model.localPath ?? null,
-      host,
-      port: portSig(),
       maxContext: tuning.maxContext,
+      effectiveContext,
       idleReleaseS: idleMinutesSig() * 60,
       noVision: tuning.noVision,
       offline: offlineSig(),
-      apiKey,
-      allowedHosts: [],
       maxConcurrency: tuning.maxConcurrency,
       memoryBudgetGib: tuning.memoryBudgetGib,
 
@@ -658,6 +651,9 @@ export function stopServer(force = false) {
     lastCompletedCount = 0;
     settingsDirtySig.set(false);
     refreshLogs();
+    try {
+      magpieSig.set(Magpie.status());
+    } catch {}
   } catch {}
 }
 
@@ -676,16 +672,12 @@ export async function unloadWeights() {
   }
   const url =
     sup.engine === "tensa"
-      ? `${serverBaseUrl()}/v1/runtime/models/unload`
-      : `${serverBaseUrl()}/v1/memory/release`;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (accessSig() === "network" && cachedApiKey) {
-    headers.Authorization = `Bearer ${cachedApiKey}`;
-  }
+      ? `${internalBaseUrl()}/v1/runtime/models/unload`
+      : `${internalBaseUrl()}/v1/memory/release`;
   try {
     await fetch(url, {
       method: "POST",
-      headers,
+      headers: internalHeaders(true),
       body: sup.engine === "tensa" ? JSON.stringify({ all: true }) : "{}",
     });
     await pollTick();
@@ -701,21 +693,17 @@ export async function loadWeights() {
     await pollTick();
     return;
   }
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (accessSig() === "network" && cachedApiKey) {
-    headers.Authorization = `Bearer ${cachedApiKey}`;
-  }
   try {
     if (sup.engine === "tensa") {
-      await fetch(`${serverBaseUrl()}/v1/runtime/models/load`, {
+      await fetch(`${internalBaseUrl()}/v1/runtime/models/load`, {
         method: "POST",
-        headers,
+        headers: internalHeaders(true),
         body: JSON.stringify({ model_id: sup.modelId }),
       });
     } else {
-      await fetch(`${serverBaseUrl()}/v1/completions`, {
+      await fetch(`${internalBaseUrl()}/v1/completions`, {
         method: "POST",
-        headers,
+        headers: internalHeaders(true),
         body: JSON.stringify({ model: sup.modelId, prompt: "a", max_tokens: 1 }),
       });
     }
@@ -745,14 +733,10 @@ export async function sendTestPrompt() {
     if (!ok) return;
     await waitUntilReady(5000);
   }
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (accessSig() === "network" && cachedApiKey) {
-    headers.Authorization = `Bearer ${cachedApiKey}`;
-  }
   try {
-    const res = await fetch(`${serverBaseUrl()}/v1/chat/completions`, {
+    const res = await fetch(`${internalBaseUrl()}/v1/chat/completions`, {
       method: "POST",
-      headers,
+      headers: internalHeaders(true),
       body: JSON.stringify({
         model: selectedModel().id,
         stream: false,
@@ -792,14 +776,14 @@ export async function runMeasureBenchmark() {
   try {
     if (!isServerRunning()) {
       const ok = startServer(tuning);
-      if (!ok) throw new Error("Failed to start server");
+      if (!ok) throw new Error("Failed to start engine");
     }
     await waitUntilReady(8000);
 
-    const key = accessSig() === "network" ? cachedApiKey : null;
+    const token = Engines.internalToken() || null;
     const res = await runHttpBenchmark(
-      serverBaseUrl(),
-      key,
+      internalBaseUrl(),
+      token,
       model.id,
       Math.min(4, tuning.maxConcurrency),
     );
@@ -823,7 +807,10 @@ export async function runMeasureBenchmark() {
     };
 
     benchSig.update((b) => {
-      const next = [measurement, ...b.results.filter((x) => x.label !== measurement.label || x.modelId !== model.id)].slice(0, 24);
+      const next = [
+        measurement,
+        ...b.results.filter((x) => x.label !== measurement.label || x.modelId !== model.id),
+      ].slice(0, 24);
       persistBenchmarks(next);
       return { ...b, running: false, step: 1, total: 1, currentLabel: "", results: next };
     });
@@ -851,7 +838,6 @@ export async function runAutoTuneSweep() {
   }));
 
   const measured: BenchmarkMeasurement[] = [];
-  const key = accessSig() === "network" ? cachedApiKey : null;
 
   try {
     for (let i = 0; i < candidates.length; i++) {
@@ -862,15 +848,17 @@ export async function runAutoTuneSweep() {
         currentLabel: cand.label,
       }));
 
+      // Pause Magpie updates during intermediate sweep candidates; sync only the final winner!
       stopServer(false);
       await delay(140);
-      const ok = startServer(cand.tuning);
+      const ok = startServer(cand.tuning, false);
       if (!ok) continue;
       await waitUntilReady(8000);
 
+      const token = Engines.internalToken() || null;
       const res = await runHttpBenchmark(
-        serverBaseUrl(),
-        key,
+        internalBaseUrl(),
+        token,
         model.id,
         Math.min(4, cand.tuning.maxConcurrency),
       );
@@ -902,13 +890,12 @@ export async function runAutoTuneSweep() {
       return { ...b, running: false, currentLabel: "", results: next };
     });
 
-    // Restart with the winning configuration automatically!
     if (measured[0]) {
       tuningSig.set({ ...measured[0].tuning });
       persistSettings();
       stopServer(false);
       await delay(120);
-      startServer(measured[0].tuning);
+      startServer(measured[0].tuning, magpieAutoSyncSig());
       showNotice(t("noticeAppliedBest", { decode: measured[0].decodeTps.toFixed(1) }));
     }
   } catch (err) {
@@ -918,33 +905,10 @@ export async function runAutoTuneSweep() {
   }
 }
 
-export async function launchCodingAgent(agent: "claude" | "codex" | "opencode" | "pi") {
-  if (!isServerRunning()) {
-    const ok = startServer();
-    if (!ok) {
-      showNotice(t("agentNeedServer", { agent }));
-      return;
-    }
-    await waitUntilReady(6000);
-  }
-  const ctx = recommendation().active.memory.effectiveContext;
-  try {
-    const term = Agents.launch({
-      agent,
-      baseUrl: serverBaseUrl(),
-      modelId: selectedModel().id,
-      contextTokens: ctx,
-      useKeychainKey: accessSig() === "network",
-      terminalId: terminalIdSig(),
-    });
-    showNotice(t("agentLaunched", { agent, term }));
-  } catch (e) {
-    showNotice(String(e));
-  }
-}
-
 // --- Background 1s poller ---
+let tickCount = 0;
 async function pollTick() {
+  tickCount += 1;
   try {
     liveHwSig.set(Hardware.liveStatus());
   } catch {}
@@ -955,16 +919,19 @@ async function pollTick() {
   } catch {
     return;
   }
+  // Refresh Magpie status every 5 seconds to keep gateway status accurate without overhead
+  if (tickCount % 5 === 0) {
+    try {
+      magpieSig.set(Magpie.status());
+    } catch {}
+  }
   if (screenSig() === "logs") {
     refreshLogs();
   }
-  if (sup.phase !== "ready") return;
+  if (sup.phase !== "ready" || sup.internalPort === 0) return;
 
-  const base = `http://127.0.0.1:${sup.port}`;
-  const headers: Record<string, string> = {};
-  if (accessSig() === "network" && cachedApiKey) {
-    headers.Authorization = `Bearer ${cachedApiKey}`;
-  }
+  const base = `http://127.0.0.1:${sup.internalPort}`;
+  const headers = internalHeaders(false);
 
   try {
     if (sup.engine === "tensa") {
@@ -1057,7 +1024,7 @@ async function pollTick() {
       });
     }
   } catch {
-    // Server still warming up or transient poll failure
+    // Engine warming up or transient poll failure
   }
 }
 

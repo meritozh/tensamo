@@ -1,25 +1,21 @@
 //! Tensamo native bridge (`tensamo-native` nshm).
 //!
 //! Exposes hardware telemetry, local model discovery, process-global engine
-//! supervision (Tensa library host, bundled Splash runtime, and built-in
-//! local HTTP simulator), macOS Keychain API-key storage, and coding agent
-//! terminal launching to the TSX layer.
+//! supervision (private ephemeral loopback IPC), and automatic Magpie gateway
+//! registration to the TSX layer.
 
-mod agents;
 mod hardware;
-mod keychain;
+mod magpie;
 mod mock_server;
 mod models;
 mod supervisor;
 
 use nsh_core::prelude::*;
 
-pub use agents::{AgentLaunchRequest, TerminalApp};
 pub use hardware::{HardwareProfile, LiveHardwareStatus};
+pub use magpie::MagpieStatus;
 pub use models::LocalModelInfo;
-pub use supervisor::{
-    EngineAvailability, EngineStartConfig, PortCheckResult, SupervisorSnapshot,
-};
+pub use supervisor::{EngineAvailability, EngineStartConfig, SupervisorSnapshot};
 
 #[native_module("tensamo-native")]
 fn native(registry: &mut Registry) {
@@ -27,8 +23,7 @@ fn native(registry: &mut Registry) {
         .module::<Hardware>()
         .module::<Models>()
         .module::<Engines>()
-        .module::<Keychain>()
-        .module::<Agents>();
+        .module::<Magpie>();
 }
 
 /// Apple Silicon hardware and live thermal / memory telemetry.
@@ -42,13 +37,13 @@ impl Hardware {
         hardware::probe_profile()
     }
 
-    /// Returns live thermal state, memory pressure, and LAN IPv4 address.
+    /// Returns live thermal state and memory pressure.
     pub fn live_status() -> LiveHardwareStatus {
         hardware::probe_live()
     }
 }
 
-/// Local Hugging Face & Splash model discovery.
+/// Local Hugging Face model discovery.
 #[module]
 pub struct Models;
 
@@ -76,12 +71,12 @@ impl Engines {
         supervisor::check_availability()
     }
 
-    /// Starts the selected engine (real or built-in local HTTP simulator).
+    /// Starts the selected engine on an ephemeral loopback port with a fresh per-session token.
     pub fn start(config: EngineStartConfig) -> Result<SupervisorSnapshot, String> {
         supervisor::start_engine(config)
     }
 
-    /// Stops the active engine (`force = true` sends SIGKILL).
+    /// Stops the active engine (`force = true` sends SIGKILL) and marks Magpie provider offline.
     pub fn stop(force: bool) -> Result<SupervisorSnapshot, String> {
         supervisor::stop_engine(force)
     }
@@ -89,6 +84,11 @@ impl Engines {
     /// Returns the current supervisor snapshot.
     pub fn status() -> SupervisorSnapshot {
         supervisor::get_snapshot()
+    }
+
+    /// Returns the per-session internal loopback Bearer token (memory-only, for metrics & benchmarks).
+    pub fn internal_token() -> String {
+        supervisor::get_internal_token()
     }
 
     /// Returns the most recent `limit` log lines from the engine.
@@ -99,11 +99,6 @@ impl Engines {
     /// Clears the in-memory engine log buffer.
     pub fn clear_logs() {
         supervisor::clear_logs();
-    }
-
-    /// Checks whether `port` is available and suggests the next free port if busy.
-    pub fn probe_port(port: u32) -> PortCheckResult {
-        supervisor::probe_port(port)
     }
 
     /// Unloads weights directly when running the built-in simulated server.
@@ -117,46 +112,30 @@ impl Engines {
     }
 }
 
-/// macOS Keychain API-key storage for Network serving.
+/// Magpie unified gateway integration.
 #[module]
-pub struct Keychain;
-
-#[module]
-impl Keychain {
-    /// Reads the stored Network API key from macOS Keychain, if any.
-    pub fn get_api_key() -> Option<String> {
-        keychain::get_api_key()
-    }
-
-    /// Stores an API key in macOS Keychain.
-    pub fn set_api_key(key: String) -> Result<(), String> {
-        keychain::set_api_key(&key)
-    }
-
-    /// Removes the stored API key from macOS Keychain.
-    pub fn delete_api_key() -> Result<(), String> {
-        keychain::delete_api_key()
-    }
-
-    /// Generates a new `sk-` API key and stores it in macOS Keychain.
-    pub fn generate_api_key() -> Result<String, String> {
-        keychain::generate_api_key()
-    }
-}
-
-/// Coding agent launcher (Claude Code, Codex, OpenCode, Pi).
-#[module]
-pub struct Agents;
+pub struct Magpie;
 
 #[module]
-impl Agents {
-    /// Lists installed macOS terminal emulators.
-    pub fn list_terminals() -> Vec<TerminalApp> {
-        agents::list_terminals()
+impl Magpie {
+    /// Probes local Magpie installation, gateway URL, and `tensamo` provider status.
+    pub fn status() -> MagpieStatus {
+        let sup = supervisor::get_snapshot();
+        magpie::probe_status(&sup.model_id, sup.phase == "ready")
     }
 
-    /// Writes a `0700` launcher script and opens it in the selected terminal.
-    pub fn launch(req: AgentLaunchRequest) -> Result<String, String> {
-        agents::launch_agent(req)
+    /// Re-syncs the currently running engine into Magpie immediately.
+    pub fn sync_now() -> Result<String, String> {
+        supervisor::resync_magpie_now()
+    }
+
+    /// Assigns an agent in Magpie (`claude`, `codex`, `opencode`, `pi`, etc.) to `tensamo/<modelId>`.
+    pub fn assign_agent(agent: String, model_id: String) -> Result<String, String> {
+        magpie::assign_agent(&agent, &model_id)
+    }
+
+    /// Launches or focuses `/Applications/magpie.app`.
+    pub fn open_app() -> Result<(), String> {
+        magpie::open_app()
     }
 }

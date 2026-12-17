@@ -12,9 +12,12 @@ A native macOS menu-bar local model runner built with [nsh.dev](https://nsh.dev)
   - Probes Apple Silicon chip, GPU cores, unified memory working-set budget, memory bandwidth, thermal state, and memory pressure.
   - Recommends optimal engine (`Tensa` vs `Splash`) and launch parameters per workload goal (`Solo Speed` / `Balanced` / `Max Context` / `Throughput`).
   - **Measure & Auto-Tune**: Runs real HTTP probes against the local server across candidate parameter sets (e.g. Tensa MTP `K=1..3`, dense bits, PLE residency; Splash KV `int8`/`nvfp4`, `bf16` state, ANE split, PLE cache), ranks by measured `tok/s`, prefill, TTFT, and memory, and applies the fastest config in one click.
+- **Magpie-First Unified Gateway (Zero External Server Exposure)**
+  - Tensamo never binds `0.0.0.0` or exposes a fixed public port. Each engine binds strictly to an OS-assigned ephemeral loopback port (`127.0.0.1:<random>`) protected by a per-session in-memory Bearer token (zero macOS Keychain prompts).
+  - Automatically registers/updates the `tensamo` provider inside local **Magpie** (`magpie provider add/set/models`) on start, and clears exposed models (`magpie provider models tensamo none`) on stop/quit while preserving your Magpie routing groups and fallback rules.
+  - One-click agent routing (`Claude`, `Codex`, `OpenCode`, `Pi`) directly via `magpie <agent> tensamo/<model>`.
 - **Syntha-Inspired Menu-Bar UX + Bilingual UI (简体中文 / English)**
-  - Menu-bar tray icon with live `tok/s` badge, 30-segment memory & disk cache bars, live generation speed chart, macOS Keychain API key storage, and one-click coding agent launchers (`Claude`, `Codex`, `OpenCode`, `Pi`).
-  - Scans local `~/.cache/huggingface/hub` models automatically and shows exact engine compatibility.
+  - Menu-bar tray icon with live `tok/s` badge, 30-segment memory & disk cache bars, live generation speed chart, and local `~/.cache/huggingface/hub` model discovery.
 
 ## Development
 

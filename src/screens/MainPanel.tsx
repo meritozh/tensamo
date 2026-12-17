@@ -19,21 +19,24 @@ import {
   activeTuning,
   applyBestMeasuredConfig,
   applyRecommendedConfig,
+  assignMagpieAgent,
   benchmarkState,
-  copyServerUrl,
+  copyMagpieModelSlug,
   currentModelBenchmarks,
   cycleTheme,
   derivedPhase,
   hardware,
   idleUnloadMinutes,
   isServerRunning,
-  launchCodingAgent,
   liveHardware,
   liveMetrics,
   loadWeights,
+  magpieModelSlug,
+  magpieStatus,
   models,
   noticeText,
   nowTick,
+  openMagpieApp,
   recommendation,
   runAutoTuneSweep,
   runMeasureBenchmark,
@@ -41,16 +44,15 @@ import {
   selectModel,
   selectedModel,
   sendTestPrompt,
-  serverAddress,
   setScreen,
   setWorkloadGoal,
   simulatedMode,
   startServer,
   stopServer,
   supervisor,
+  syncMagpieNow,
   unloadWeights,
   workloadGoal,
-  accessMode,
 } from "../store/appStore";
 import type { EngineId } from "../engines/catalog";
 import type { WorkloadGoal } from "../engines/advisor";
@@ -65,6 +67,7 @@ export function MainPanel() {
   const rec = () => recommendation();
   const bench = () => benchmarkState();
   const measured = () => currentModelBenchmarks();
+  const mp = () => magpieStatus();
 
   const phaseMeta = (): { label: string; tone: BadgeTone } => {
     switch (phase()) {
@@ -85,6 +88,24 @@ export function MainPanel() {
       default:
         return { label: t("phaseStopped"), tone: "neutral" };
     }
+  };
+
+  const magpieBadge = (): { label: string; tone: BadgeTone } => {
+    if (!mp().installed) return { label: t("magpieMissing"), tone: "danger" };
+    if (!mp().running) return { label: t("magpieOffline"), tone: "warning" };
+    if (isServerRunning() && sup().magpieSynced) {
+      return { label: t("magpieConnected"), tone: "success" };
+    }
+    return { label: t("magpieStandby"), tone: "neutral" };
+  };
+
+  const magpieSubtext = () => {
+    if (!mp().installed) return t("magpieSubMissing");
+    if (!mp().running) return t("magpieSubNotRunning");
+    if (isServerRunning()) {
+      return t("magpieSubRunning", { url: mp().gatewayUrl || "http://127.0.0.1:3425" });
+    }
+    return t("magpieSubStopped");
   };
 
   const subtitle = () => {
@@ -173,7 +194,7 @@ export function MainPanel() {
 
   return (
     <View class="flex-1 bg-background">
-      {/* Header (Syntha-style compact top bar) */}
+      {/* Header */}
       <View class="flex-row items-center justify-between gap-2 px-3 pt-2.5 pb-2 border-b border-border bg-card">
         <View class="flex-row items-center gap-2 flex-1">
           <View class="size-7 items-center justify-center rounded-lg bg-primary">
@@ -189,9 +210,7 @@ export function MainPanel() {
                 tone={simulatedMode() ? "info" : "success"}
               />
             </View>
-            <Text class="truncate text-[10.5px] text-muted-foreground">
-              {subtitle()}
-            </Text>
+            <Text class="truncate text-[10.5px] text-muted-foreground">{subtitle()}</Text>
           </View>
         </View>
 
@@ -266,7 +285,7 @@ export function MainPanel() {
           <Badge label={thermalMeta().label} tone={thermalMeta().tone} dot />
         </View>
 
-        {/* Engine & Model Server Card */}
+        {/* Engine & Model Card (No raw external server port — exposes Magpie model slug only) */}
         <Card>
           <View class="flex-row items-center justify-between gap-2">
             <View class="flex-1">
@@ -306,7 +325,6 @@ export function MainPanel() {
             </View>
           </View>
 
-          {/* Local compatibility note (e.g. Gemma 4 local model) */}
           <If when={selectedModel().compatibilityNote}>
             {(note) => (
               <View class="rounded-md bg-warning-soft px-2 py-1.5">
@@ -315,7 +333,6 @@ export function MainPanel() {
             )}
           </If>
 
-          {/* Loading progress */}
           <If when={phase() === "loading"}>
             <View class="gap-1">
               <Progress
@@ -328,26 +345,23 @@ export function MainPanel() {
             </View>
           </If>
 
-          {/* Error banner */}
           <If when={phase() === "error" && sup().lastError}>
             <View class="rounded-md bg-danger-soft px-2.5 py-2 gap-1">
               <Text class="text-[11px] font-mono text-danger">{sup().lastError}</Text>
             </View>
           </If>
 
-          {/* Controls row (Syntha: Address chip + Context chip + Main Start/Stop button) */}
+          {/* Controls row: Magpie Model Slug + Context chip + Main Start/Stop */}
           <View class="flex-row items-center gap-1.5 pt-0.5">
             <BaseButton
-              testID="copy-address"
+              testID="copy-magpie-slug"
               accessibilityLabel={t("btnCopy")}
-              onPress={() => copyServerUrl()}
+              onPress={() => copyMagpieModelSlug()}
               class="h-8 flex-1 flex-row items-center gap-1.5 rounded-(--radius-control) bg-secondary px-2.5 hover:bg-accent"
             >
-              <If when={accessMode() === "network"}>
-                <Icon name="lock" size="xs" tone="muted" />
-              </If>
+              <Icon name="globe" size="xs" tone="muted" />
               <Text class="flex-1 truncate text-[11px] font-mono text-foreground">
-                {serverAddress()}
+                {magpieModelSlug()}
               </Text>
               <Icon name="copy" size="xs" tone="muted" />
             </BaseButton>
@@ -374,6 +388,96 @@ export function MainPanel() {
           </View>
         </Card>
 
+        {/* Magpie Unified Gateway & Agent Routing Card */}
+        <Card
+          title={t("secMagpie")}
+          subtitle={magpieSubtext()}
+          right={<Badge label={magpieBadge().label} tone={magpieBadge().tone} dot />}
+          compact
+        >
+          <If when={sup().magpieError}>
+            {(err) => (
+              <View class="rounded-md bg-warning-soft px-2 py-1">
+                <Text class="text-[10.5px] text-warning">{err()}</Text>
+              </View>
+            )}
+          </If>
+
+          <View class="flex-row items-center gap-1.5">
+            <If when={!mp().running && mp().installed}>
+              <Button
+                testID="open-magpie-btn"
+                label={t("magpieOpen")}
+                variant="outline"
+                size="xs"
+                fullWidth
+                onPress={() => openMagpieApp()}
+              />
+            </If>
+            <If when={mp().running && isServerRunning()}>
+              <Button
+                testID="sync-magpie-btn"
+                label={t("magpieSync")}
+                icon="refresh"
+                variant="outline"
+                size="xs"
+                onPress={() => syncMagpieNow()}
+              />
+            </If>
+            <If when={mp().installed && mp().running}>
+              <Button
+                label={t("magpieOpen")}
+                variant="ghost"
+                size="xs"
+                onPress={() => openMagpieApp()}
+              />
+            </If>
+          </View>
+
+          {/* One-click agent switching via Magpie */}
+          <View class="gap-1 pt-1 border-t border-border">
+            <Text class="text-[10.5px] font-medium text-muted-foreground">{t("secAgents")}</Text>
+            <View class="flex-row gap-1.5">
+              <BaseButton
+                testID="agent-claude"
+                accessibilityLabel="Claude"
+                onPress={() => void assignMagpieAgent("claude")}
+                class="flex-1 h-7 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
+              >
+                <Icon name="terminal" size="xs" tone="claude" />
+                <Text class="text-[11px] font-semibold text-claude">Claude</Text>
+              </BaseButton>
+              <BaseButton
+                testID="agent-codex"
+                accessibilityLabel="Codex"
+                onPress={() => void assignMagpieAgent("codex")}
+                class="flex-1 h-7 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
+              >
+                <Icon name="terminal" size="xs" tone="default" />
+                <Text class="text-[11px] font-medium text-foreground">Codex</Text>
+              </BaseButton>
+              <BaseButton
+                testID="agent-opencode"
+                accessibilityLabel="OpenCode"
+                onPress={() => void assignMagpieAgent("opencode")}
+                class="flex-1 h-7 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
+              >
+                <Icon name="terminal" size="xs" tone="default" />
+                <Text class="text-[11px] font-medium text-foreground">OpenCode</Text>
+              </BaseButton>
+              <BaseButton
+                testID="agent-pi"
+                accessibilityLabel="Pi"
+                onPress={() => void assignMagpieAgent("pi")}
+                class="flex-1 h-7 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
+              >
+                <Icon name="terminal" size="xs" tone="default" />
+                <Text class="text-[11px] font-medium text-foreground">Pi</Text>
+              </BaseButton>
+            </View>
+          </View>
+        </Card>
+
         {/* Performance Recommendation & Auto-Tune Card */}
         <Card
           title={t("secPerf")}
@@ -394,7 +498,6 @@ export function MainPanel() {
             onChange={(g) => setWorkloadGoal(g)}
           />
 
-          {/* Hardware recommendation banner */}
           <View class="rounded-(--radius-control) bg-secondary/70 p-2 gap-1">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="truncate text-[11.5px] font-semibold text-foreground flex-1">
@@ -404,10 +507,7 @@ export function MainPanel() {
                   engine: rec().winner === "tensa" ? t("tensaName") : t("splashName"),
                 })}
               </Text>
-              <Badge
-                label={`${rec().active.decodeTps.toFixed(0)} tok/s`}
-                tone="success"
-              />
+              <Badge label={`${rec().active.decodeTps.toFixed(0)} tok/s`} tone="success" />
             </View>
             <Text class="text-[10.5px] text-muted-foreground tabular-nums">
               {t("recEst", {
@@ -417,7 +517,6 @@ export function MainPanel() {
               })}
             </Text>
 
-            {/* Active tuning pills */}
             <View class="flex-row flex-wrap gap-1 pt-0.5">
               <Each of={rec().active.summaryPills}>
                 {(pill) => (
@@ -429,7 +528,6 @@ export function MainPanel() {
             </View>
           </View>
 
-          {/* Measure + Auto-Tune action row */}
           <View class="flex-row items-center gap-1.5">
             <Button
               testID="measure-btn"
@@ -453,7 +551,6 @@ export function MainPanel() {
             />
           </View>
 
-          {/* Benchmark progress */}
           <If when={bench().running}>
             <View class="gap-1">
               <Progress
@@ -472,12 +569,9 @@ export function MainPanel() {
             </View>
           </If>
 
-          {/* Measured results table */}
           <If
             when={measured().length > 0}
-            else={
-              <Text class="text-[10.5px] text-muted-foreground">{t("noBenchYet")}</Text>
-            }
+            else={<Text class="text-[10.5px] text-muted-foreground">{t("noBenchYet")}</Text>}
           >
             <View class="gap-1.5 pt-0.5">
               <View class="flex-row items-center justify-between">
@@ -520,7 +614,7 @@ export function MainPanel() {
           </If>
         </Card>
 
-        {/* Memory Card (shown when server is running, matching Syntha) */}
+        {/* Memory Card */}
         <If when={isServerRunning()}>
           <Card
             title={t("secMemory")}
@@ -543,7 +637,9 @@ export function MainPanel() {
                   {m().released
                     ? t("memUnloaded")
                     : t("memOfBudget", {
-                        budget: formatBytes(m().memoryBudgetBytes || hw().recommendedWorkingSetBytes),
+                        budget: formatBytes(
+                          m().memoryBudgetBytes || hw().recommendedWorkingSetBytes,
+                        ),
                       })}
                 </Text>
               </View>
@@ -561,7 +657,6 @@ export function MainPanel() {
               />
             </View>
 
-            {/* Splash Disk Prefix Cache sub-bar */}
             <If when={m().diskLimitBytes > 0}>
               <View class="gap-1 pt-1 border-t border-border">
                 <View class="flex-row items-center justify-between">
@@ -580,7 +675,7 @@ export function MainPanel() {
           </Card>
         </If>
 
-        {/* Generation Speed Card (shown when server is running, matching Syntha) */}
+        {/* Generation Speed Card */}
         <If when={isServerRunning()}>
           <Card
             title={t("secSpeed")}
@@ -602,9 +697,7 @@ export function MainPanel() {
           >
             <If
               when={m().completedRequests > 0 || m().liveDecodeTps > 0}
-              else={
-                <Text class="text-[11px] text-muted-foreground">{t("speedEmpty")}</Text>
-              }
+              else={<Text class="text-[11px] text-muted-foreground">{t("speedEmpty")}</Text>}
             >
               <View class="flex-row items-end justify-between gap-2">
                 <View class="gap-0.5">
@@ -639,48 +732,6 @@ export function MainPanel() {
             </If>
           </Card>
         </If>
-
-        {/* Launch Agent Card (Syntha-style Claude, Codex, OpenCode, Pi chips) */}
-        <Card title={t("secAgents")} compact>
-          <View class="flex-row gap-1.5">
-            <BaseButton
-              testID="agent-claude"
-              accessibilityLabel="Claude"
-              onPress={() => void launchCodingAgent("claude")}
-              class="flex-1 h-8 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
-            >
-              <Icon name="terminal" size="xs" tone="claude" />
-              <Text class="text-[11px] font-semibold text-claude">Claude</Text>
-            </BaseButton>
-            <BaseButton
-              testID="agent-codex"
-              accessibilityLabel="Codex"
-              onPress={() => void launchCodingAgent("codex")}
-              class="flex-1 h-8 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
-            >
-              <Icon name="terminal" size="xs" tone="default" />
-              <Text class="text-[11px] font-medium text-foreground">Codex</Text>
-            </BaseButton>
-            <BaseButton
-              testID="agent-opencode"
-              accessibilityLabel="OpenCode"
-              onPress={() => void launchCodingAgent("opencode")}
-              class="flex-1 h-8 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
-            >
-              <Icon name="terminal" size="xs" tone="default" />
-              <Text class="text-[11px] font-medium text-foreground">OpenCode</Text>
-            </BaseButton>
-            <BaseButton
-              testID="agent-pi"
-              accessibilityLabel="Pi"
-              onPress={() => void launchCodingAgent("pi")}
-              class="flex-1 h-8 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
-            >
-              <Icon name="terminal" size="xs" tone="default" />
-              <Text class="text-[11px] font-medium text-foreground">Pi</Text>
-            </BaseButton>
-          </View>
-        </Card>
       </Scroll>
     </View>
   );

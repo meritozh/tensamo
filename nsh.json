@@ -11,8 +11,7 @@
     "activationPolicy": "accessory",
     "infoPlist": {
       "LSApplicationCategoryType": "public.app-category.developer-tools",
-      "NSHumanReadableCopyright": "Copyright © 2026 Tensamo",
-      "NSLocalNetworkUsageDescription": "Tensamo uses the local network when Network access mode is enabled to serve local AI models to devices on your LAN."
+      "NSHumanReadableCopyright": "Copyright © 2026 Tensamo"
     }
   },
   "application": {

@@ -1,13 +1,10 @@
-import { Scroll, Text, View, signal } from "nsh";
+import { Scroll, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { Engines } from "tensamo-native";
 import {
   Badge,
   Button,
   Card,
-  Icon,
   IconButton,
-  Input,
   SegmentedBar,
   SegmentedControl,
   Select,
@@ -15,68 +12,42 @@ import {
   type SelectOption,
 } from "../ui";
 import {
-  accessMode,
   activeEngine,
   activeTuning,
-  apiKeyMask,
-  copyApiKey,
   engineAvailability,
   idleUnloadMinutes,
   isServerRunning,
   launchAtLogin,
+  magpieAutoSync,
+  magpieStatus,
   offlineMode,
-  preferredTerminalId,
+  openMagpieApp,
   recommendation,
   refreshHardwareAndModels,
   restartServer,
-  rotateApiKey,
   selectEngine,
   selectedModel,
-  serverPort,
-  setAccessMode,
   setAppLocale,
   setIdleUnloadMinutes,
+  setMagpieAutoSync,
   setOfflineMode,
-  setPreferredTerminal,
   setScreen,
-  setServerPort,
   setSimulatedMode,
   setTheme,
   settingsDirty,
   simulatedMode,
-  terminals,
   themeSetting,
   toggleLaunchAtLogin,
   updateTuning,
-  type AccessMode,
   type ThemeSetting,
 } from "../store/appStore";
 import { formatBytes, localeSetting, t, type LocaleSetting } from "../i18n";
 
 export function SettingsScreen() {
-  const portDraft = signal(String(serverPort()));
-  const portBusyHint = signal("");
-
   const avail = () => engineAvailability();
   const tuning = () => activeTuning();
   const mem = () => recommendation().active.memory;
-
-  const checkAndSetPort = (raw: string) => {
-    portDraft.set(raw);
-    const num = Number.parseInt(raw, 10);
-    if (!Number.isFinite(num) || num < 1024 || num > 65535) return;
-    setServerPort(num);
-    try {
-      const check = Engines.probePort(num);
-      if (!check.available && !isServerRunning()) {
-        portBusyHint.set(t("setPortBusy", { port: num, free: check.suggestedPort }));
-      } else {
-        portBusyHint.set("");
-      }
-    } catch {
-      portBusyHint.set("");
-    }
-  };
+  const mp = () => magpieStatus();
 
   const contextOptions = (): SelectOption[] => {
     const maxC = selectedModel().maxContext;
@@ -101,12 +72,6 @@ export function SettingsScreen() {
     label: String(n),
   }));
 
-  const terminalOptions = (): SelectOption[] => {
-    const list = terminals();
-    if (list.length === 0) return [{ value: "com.apple.Terminal", label: "Terminal" }];
-    return list.map((term) => ({ value: term.id, label: term.name }));
-  };
-
   const localeOptions: SelectOption[] = [
     { value: "zh-Hans", label: "简体中文" },
     { value: "en", label: "English" },
@@ -117,11 +82,6 @@ export function SettingsScreen() {
     { value: "system", label: t("setThemeSystem") },
     { value: "light", label: t("setThemeLight") },
     { value: "dark", label: t("setThemeDark") },
-  ];
-
-  const accessOptions = (): { value: AccessMode; label: string }[] => [
-    { value: "local", label: t("setAccessLocal") },
-    { value: "network", label: t("setAccessNetwork") },
   ];
 
   return (
@@ -439,63 +399,31 @@ export function SettingsScreen() {
           </If>
         </Card>
 
-        {/* Server & Access */}
-        <Card title={t("setServerGroup")}>
-          <SegmentedControl
-            value={accessMode()}
-            options={accessOptions()}
-            onChange={(m) => setAccessMode(m)}
+        {/* Magpie Gateway & Lifecycle (zero external ports, zero Keychain) */}
+        <Card
+          title={t("setMagpieGroup")}
+          right={
+            <If when={mp().installed}>
+              <Button
+                label={t("magpieOpen")}
+                variant="ghost"
+                size="xs"
+                onPress={() => openMagpieApp()}
+              />
+            </If>
+          }
+        >
+          <Switch
+            testID="magpie-auto-sync-switch"
+            checked={magpieAutoSync()}
+            label={t("setMagpieAutoSync")}
+            description={t("setMagpieAutoSyncDesc")}
+            onChange={(c) => setMagpieAutoSync(c)}
           />
 
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11.5px] text-foreground">{t("setPort")}</Text>
-            <View class="w-24">
-              <Input
-                value={portDraft()}
-                monospace
-                accessibilityLabel={t("setPort")}
-                onChange={(v) => checkAndSetPort(v)}
-              />
-            </View>
-          </View>
-
-          <If when={portBusyHint()}>
-            {(hint) => <Text class="text-[10.5px] text-warning">{hint()}</Text>}
-          </If>
-
-          <If when={accessMode() === "network"}>
-            <View class="rounded-(--radius-control) bg-secondary p-2 gap-1.5">
-              <View class="flex-row items-center justify-between">
-                <View class="flex-row items-center gap-1.5">
-                  <Icon name="lock" size="xs" tone="muted" />
-                  <Text class="text-[11px] font-medium text-foreground">{t("setApiKey")}</Text>
-                </View>
-                <Text class="text-[11px] font-mono text-muted-foreground">
-                  {apiKeyMask() || "—"}
-                </Text>
-              </View>
-              <View class="flex-row gap-1.5">
-                <Button
-                  label={t("btnCopy")}
-                  variant="outline"
-                  size="xs"
-                  fullWidth
-                  onPress={() => copyApiKey()}
-                />
-                <Button
-                  label={t("setNewKey")}
-                  variant="outline"
-                  size="xs"
-                  fullWidth
-                  onPress={() => rotateApiKey()}
-                />
-              </View>
-            </View>
-          </If>
-
-          <View class="flex-row items-center justify-between gap-2">
             <Text class="text-[11.5px] text-foreground">{t("setIdleUnload")}</Text>
-            <View class="w-36">
+            <View class="w-32">
               <Select
                 value={String(idleUnloadMinutes())}
                 options={idleOptions()}
@@ -532,17 +460,6 @@ export function SettingsScreen() {
               options={themeOptions()}
               onChange={(th) => setTheme(th)}
             />
-          </View>
-
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11.5px] text-foreground">{t("setTerminal")}</Text>
-            <View class="w-32">
-              <Select
-                value={preferredTerminalId()}
-                options={terminalOptions()}
-                onChange={(v) => setPreferredTerminal(v)}
-              />
-            </View>
           </View>
 
           <Switch

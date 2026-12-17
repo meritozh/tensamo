@@ -1,8 +1,12 @@
 //! Process-global supervisor for Tensa (library host), Splash (bundled runtime),
 //! and the built-in simulated engine server.
+//!
+//! All engines bind strictly to `127.0.0.1:<ephemeral>` with a fresh per-session
+//! internal Bearer token and auto-register with Magpie as the sole unified API.
 
 use std::{
     collections::VecDeque,
+    fs::File,
     io::{BufRead, BufReader, Read},
     net::TcpListener,
     os::unix::process::CommandExt,
@@ -16,6 +20,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     hardware::probe_profile,
+    magpie,
     mock_server::{RunningMockServer, SimTuningParams, build_sim_config, spawn_mock_server},
 };
 
@@ -41,61 +46,43 @@ pub struct EngineStartConfig {
     pub engine: String,
     /// When `true`, runs the built-in local HTTP simulator for this engine.
     pub simulated: bool,
+    /// When `true`, automatically registers/updates the `tensamo` provider in Magpie.
+    pub sync_magpie: bool,
     /// Model ID (e.g. `"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"` or local ID).
     pub model_id: String,
     /// Optional local snapshot/checkpoint path.
     pub model_path: Option<String>,
-    /// Bind host (`"127.0.0.1"` or `"0.0.0.0"`).
-    pub host: String,
-    /// TCP port.
-    pub port: u32,
     /// Max context tokens (`0` = engine auto).
     pub max_context: u32,
+    /// Effective context tokens advertised to Magpie.
+    pub effective_context: u32,
     /// Idle unload seconds (`0` = never unload).
     pub idle_release_s: u32,
     /// Disable vision projector when true.
     pub no_vision: bool,
     /// Start in offline mode (no Hugging Face requests on start).
     pub offline: bool,
-    /// Optional API key (passed via env only, never argv).
-    pub api_key: Option<String>,
-    /// Allowed Host headers (Splash tunnel support).
-    pub allowed_hosts: Vec<String>,
     /// Max concurrent request lanes.
     pub max_concurrency: u32,
     /// Optional GPU memory budget in GiB (`0` = auto).
     pub memory_budget_gib: u32,
 
     // --- Tensa-specific performance knobs ---
-    /// Tensa profile: `"native" | "balanced" | "fast" | "compact"`.
     pub tensa_profile: String,
-    /// Enable Lightning MTP speculative decoding.
     pub tensa_mtp: bool,
-    /// MTP draft depth K (1..3).
     pub tensa_mtp_depth: u32,
-    /// Dense weight bits: `"native" | "6" | "4"`.
     pub tensa_dense_bits: String,
-    /// Keep PLE table resident in GPU memory.
     pub tensa_ple_resident: bool,
 
     // --- Splash-specific performance knobs ---
-    /// KV cache format: `"int8" | "nvfp4" | "bf16"`.
     pub splash_kv_format: String,
-    /// Recurrent state format: `"bf16" | "fp32"`.
     pub splash_state_format: String,
-    /// Weight precision policy: `"original" | "auto"`.
     pub splash_weights: String,
-    /// PLE memory policy: `"auto" | "off"`.
     pub splash_ple_memory: String,
-    /// PLE file cache: `"auto" | "on" | "off"`.
     pub splash_ple_file_cache: String,
-    /// Expert memory policy: `"auto" | "off"`.
     pub splash_expert_memory: String,
-    /// Disable Apple Neural Engine prefill split.
     pub splash_disable_ane: bool,
-    /// Keep SSD prefix cache across restarts.
     pub splash_persistent_cache: bool,
-    /// GPU duty cycle share (50..100).
     pub splash_gpu_share: u32,
 }
 
@@ -107,22 +94,18 @@ pub struct SupervisorSnapshot {
     pub engine: String,
     pub model_id: String,
     pub simulated: bool,
-    pub host: String,
-    pub port: u32,
+    /// Ephemeral loopback port used strictly for internal IPC & Magpie upstream.
+    pub internal_port: u32,
     pub pid: u32,
     pub load_stage: String,
     pub load_progress: f64,
     pub started_at_ms: f64,
     pub last_error: String,
     pub log_count: u32,
-}
-
-/// Result of checking port availability.
-#[derive(Debug, Clone, Default, PartialEq, JsObject)]
-pub struct PortCheckResult {
-    pub port: u32,
-    pub available: bool,
-    pub suggested_port: u32,
+    /// Whether the active endpoint has been synced into Magpie.
+    pub magpie_synced: bool,
+    pub magpie_model_slug: String,
+    pub magpie_error: String,
 }
 
 enum ActiveBackend {
@@ -136,12 +119,17 @@ struct SupervisorState {
     engine: String,
     model_id: String,
     simulated: bool,
-    host: String,
-    port: u32,
+    sync_magpie: bool,
+    internal_port: u32,
+    internal_token: String,
+    effective_context: u32,
     load_stage: String,
     load_progress: f64,
     started_at_ms: f64,
     last_error: String,
+    magpie_synced: bool,
+    magpie_model_slug: String,
+    magpie_error: String,
     stop_requested: bool,
     generation: u64,
     logs: VecDeque<String>,
@@ -155,12 +143,17 @@ impl Default for SupervisorState {
             engine: "splash".to_owned(),
             model_id: String::new(),
             simulated: true,
-            host: "127.0.0.1".to_owned(),
-            port: 8000,
+            sync_magpie: true,
+            internal_port: 0,
+            internal_token: String::new(),
+            effective_context: 131_072,
             load_stage: String::new(),
             load_progress: 0.0,
             started_at_ms: 0.0,
             last_error: String::new(),
+            magpie_synced: false,
+            magpie_model_slug: String::new(),
+            magpie_error: String::new(),
             stop_requested: false,
             generation: 0,
             logs: VecDeque::with_capacity(MAX_LOGS),
@@ -201,6 +194,36 @@ fn push_log(line: &str) {
         guard.logs.pop_front();
     }
     guard.logs.push_back(line.to_owned());
+}
+
+fn allocate_ephemeral_loopback_port() -> Result<u16, String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|e| format!("Failed to allocate ephemeral loopback port: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| e.to_string())?
+        .port();
+    drop(listener);
+    Ok(port)
+}
+
+fn generate_ephemeral_token() -> String {
+    let mut bytes = [0u8; 16];
+    if let Ok(mut f) = File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut bytes);
+    } else {
+        let seed = now_ms() as u64;
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = ((seed >> ((i % 8) * 8)) ^ (i as u64 * 37)) as u8;
+        }
+    }
+    let mut out = String::with_capacity(43);
+    out.push_str("sk-tensamo-");
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
 }
 
 pub fn check_availability() -> EngineAvailability {
@@ -249,33 +272,6 @@ pub fn check_availability() -> EngineAvailability {
     }
 }
 
-pub fn probe_port(port: u32) -> PortCheckResult {
-    let p = port.clamp(1024, 65535) as u16;
-    if is_port_free(p) {
-        return PortCheckResult {
-            port: p as u32,
-            available: true,
-            suggested_port: p as u32,
-        };
-    }
-    let mut suggested = p;
-    for candidate in (p.saturating_add(1))..=(p.saturating_add(200)) {
-        if is_port_free(candidate) {
-            suggested = candidate;
-            break;
-        }
-    }
-    PortCheckResult {
-        port: p as u32,
-        available: false,
-        suggested_port: suggested as u32,
-    }
-}
-
-fn is_port_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
-}
-
 pub fn get_snapshot() -> SupervisorSnapshot {
     let guard = state().lock().unwrap();
     let pid = match &guard.backend {
@@ -288,15 +284,22 @@ pub fn get_snapshot() -> SupervisorSnapshot {
         engine: guard.engine.clone(),
         model_id: guard.model_id.clone(),
         simulated: guard.simulated,
-        host: guard.host.clone(),
-        port: guard.port,
+        internal_port: guard.internal_port,
         pid,
         load_stage: guard.load_stage.clone(),
         load_progress: guard.load_progress,
         started_at_ms: guard.started_at_ms,
         last_error: guard.last_error.clone(),
         log_count: guard.logs.len() as u32,
+        magpie_synced: guard.magpie_synced,
+        magpie_model_slug: guard.magpie_model_slug.clone(),
+        magpie_error: guard.magpie_error.clone(),
     }
+}
+
+/// Returns the per-session internal loopback Bearer token (for local metrics/benchmark polling only).
+pub fn get_internal_token() -> String {
+    state().lock().unwrap().internal_token.clone()
 }
 
 pub fn get_logs(limit: u32) -> Vec<String> {
@@ -316,24 +319,98 @@ pub fn clear_logs() {
     }
 }
 
+/// Triggers a manual re-sync of the running engine into Magpie.
+pub fn resync_magpie_now() -> Result<String, String> {
+    let (ready, port, engine, model_id, ctx, token) = {
+        let guard = state().lock().unwrap();
+        (
+            guard.phase == "ready",
+            guard.internal_port,
+            guard.engine.clone(),
+            guard.model_id.clone(),
+            guard.effective_context,
+            guard.internal_token.clone(),
+        )
+    };
+    if !ready || port == 0 {
+        return Err("Engine is not ready yet".to_owned());
+    }
+    match magpie::sync_provider(port, &engine, &model_id, ctx, &token) {
+        Ok(slug) => {
+            let mut guard = state().lock().unwrap();
+            guard.magpie_synced = true;
+            guard.magpie_model_slug = slug.clone();
+            guard.magpie_error.clear();
+            push_log(&format!("Magpie · synced provider {slug}"));
+            Ok(slug)
+        }
+        Err(err) => {
+            let mut guard = state().lock().unwrap();
+            guard.magpie_synced = false;
+            guard.magpie_error = err.clone();
+            push_log(&format!("Magpie · sync failed: {err}"));
+            Err(err)
+        }
+    }
+}
+
+fn spawn_magpie_sync_on_ready(gen_id: u64) {
+    std::thread::spawn(move || {
+        let (should_sync, port, engine, model_id, ctx, token) = {
+            let guard = state().lock().unwrap();
+            if guard.generation != gen_id || guard.stop_requested {
+                return;
+            }
+            (
+                guard.sync_magpie,
+                guard.internal_port,
+                guard.engine.clone(),
+                guard.model_id.clone(),
+                guard.effective_context,
+                guard.internal_token.clone(),
+            )
+        };
+        if !should_sync || port == 0 {
+            return;
+        }
+        match magpie::sync_provider(port, &engine, &model_id, ctx, &token) {
+            Ok(slug) => {
+                let mut guard = state().lock().unwrap();
+                if guard.generation != gen_id {
+                    return;
+                }
+                guard.magpie_synced = true;
+                guard.magpie_model_slug = slug.clone();
+                guard.magpie_error.clear();
+                drop(guard);
+                push_log(&format!("Magpie · connected as {slug} (private loopback IPC)"));
+            }
+            Err(err) => {
+                let mut guard = state().lock().unwrap();
+                if guard.generation != gen_id {
+                    return;
+                }
+                guard.magpie_synced = false;
+                guard.magpie_error = err.clone();
+                drop(guard);
+                push_log(&format!("Magpie · sync skipped/failed: {err}"));
+            }
+        }
+    });
+}
+
 pub fn start_engine(cfg: EngineStartConfig) -> Result<SupervisorSnapshot, String> {
-    // Stop any previous backend cleanly before starting a new one.
     let _ = stop_engine(false);
 
-    let host = if cfg.host.is_empty() {
-        "127.0.0.1".to_owned()
+    let port = allocate_ephemeral_loopback_port()?;
+    let token = generate_ephemeral_token();
+    let effective_ctx = if cfg.effective_context > 0 {
+        cfg.effective_context
+    } else if cfg.max_context > 0 {
+        cfg.max_context
     } else {
-        cfg.host.clone()
+        131_072
     };
-    let port = if cfg.port == 0 {
-        if cfg.engine == "tensa" { 8420 } else { 8000 }
-    } else {
-        cfg.port
-    };
-    let port_u16 = port.clamp(1024, 65535) as u16;
-    if !is_port_free(port_u16) {
-        return Err(format!("Port {port_u16} is already in use by another process"));
-    }
 
     let gen_id = {
         let mut guard = state().lock().unwrap();
@@ -342,23 +419,28 @@ pub fn start_engine(cfg: EngineStartConfig) -> Result<SupervisorSnapshot, String
         guard.engine = cfg.engine.clone();
         guard.model_id = cfg.model_id.clone();
         guard.simulated = cfg.simulated;
-        guard.host = host.clone();
-        guard.port = port;
+        guard.sync_magpie = cfg.sync_magpie;
+        guard.internal_port = port as u32;
+        guard.internal_token = token.clone();
+        guard.effective_context = effective_ctx;
         guard.load_stage = "Initializing engine…".to_owned();
         guard.load_progress = 0.1;
         guard.started_at_ms = now_ms();
         guard.last_error.clear();
+        guard.magpie_synced = false;
+        guard.magpie_model_slug.clear();
+        guard.magpie_error.clear();
         guard.stop_requested = false;
         guard.logs.clear();
         guard.generation
     };
 
     if cfg.simulated {
-        start_simulated(cfg, host, port_u16, gen_id)?;
+        start_simulated(cfg, port, token, gen_id)?;
     } else if cfg.engine == "tensa" {
-        start_real_tensa(cfg, host, port_u16, gen_id)?;
+        start_real_tensa(cfg, port, token, gen_id)?;
     } else {
-        start_real_splash(cfg, host, port_u16, gen_id)?;
+        start_real_splash(cfg, port, token, gen_id)?;
     }
 
     Ok(get_snapshot())
@@ -366,8 +448,8 @@ pub fn start_engine(cfg: EngineStartConfig) -> Result<SupervisorSnapshot, String
 
 fn start_simulated(
     cfg: EngineStartConfig,
-    host: String,
     port: u16,
+    token: String,
     gen_id: u64,
 ) -> Result<(), String> {
     let hw = probe_profile();
@@ -394,12 +476,12 @@ fn start_simulated(
         &hw,
         &cfg.engine,
         &cfg.model_id,
-        &host,
+        "127.0.0.1",
         port,
         context_tokens,
         cfg.idle_release_s as u64,
         cfg.max_concurrency.max(1),
-        cfg.api_key.clone().filter(|k| !k.is_empty()),
+        Some(token),
         &tuning,
     );
 
@@ -408,7 +490,7 @@ fn start_simulated(
     });
 
     push_log(&format!(
-        "Loading · {} on {} ({}, {} GB/s, {} GPU cores) [Simulated]",
+        "Loading · {} on {} ({}, {} GB/s, {} GPU cores) [Simulated · internal loopback]",
         cfg.model_id, hw.chip_name, hw.metal_version, hw.bandwidth_gbps as u32, hw.gpu_cores
     ));
 
@@ -423,7 +505,6 @@ fn start_simulated(
         guard.load_progress = 0.35;
     }
 
-    // Brief staged warmup progression so the Syntha-style loading bar & captions play smoothly.
     let engine_name = cfg.engine.clone();
     runtime().spawn(async move {
         tokio::time::sleep(Duration::from_millis(220)).await;
@@ -442,13 +523,16 @@ fn start_simulated(
         push_log("Weights loaded in 0.22 s (simulated).");
 
         tokio::time::sleep(Duration::from_millis(220)).await;
-        let mut guard = state().lock().unwrap();
-        if guard.generation != gen_id || guard.stop_requested {
-            return;
+        {
+            let mut guard = state().lock().unwrap();
+            if guard.generation != gen_id || guard.stop_requested {
+                return;
+            }
+            guard.phase = "ready".to_owned();
+            guard.load_stage = "Ready".to_owned();
+            guard.load_progress = 1.0;
         }
-        guard.phase = "ready".to_owned();
-        guard.load_stage = "Ready".to_owned();
-        guard.load_progress = 1.0;
+        spawn_magpie_sync_on_ready(gen_id);
     });
 
     Ok(())
@@ -456,8 +540,8 @@ fn start_simulated(
 
 fn start_real_tensa(
     cfg: EngineStartConfig,
-    host: String,
     port: u16,
+    token: String,
     gen_id: u64,
 ) -> Result<(), String> {
     let Some(bin) = find_tensa_host_binary() else {
@@ -476,7 +560,7 @@ fn start_real_tensa(
     let mut args = vec![
         "serve".to_owned(),
         "--bind".to_owned(),
-        format!("{host}:{port}"),
+        format!("127.0.0.1:{port}"),
         "--model-dir".to_owned(),
         model_dir,
         "--model-id".to_owned(),
@@ -521,21 +605,16 @@ fn start_real_tensa(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .env("TENSAMO_API_KEY", token)
         .process_group(0);
-
-    if let Some(key) = &cfg.api_key {
-        if !key.is_empty() {
-            cmd.env("TENSAMO_API_KEY", key);
-        }
-    }
 
     spawn_child_process(cmd, "tensa", gen_id)
 }
 
 fn start_real_splash(
     cfg: EngineStartConfig,
-    host: String,
     port: u16,
+    token: String,
     gen_id: u64,
 ) -> Result<(), String> {
     let Some((libexec, _, _)) = find_splash_bundle_dir() else {
@@ -555,7 +634,7 @@ fn start_real_splash(
         "--model".to_owned(),
         cfg.model_id.clone(),
         "--host".to_owned(),
-        host,
+        "127.0.0.1".to_owned(),
         "--port".to_owned(),
         port.to_string(),
     ];
@@ -628,12 +707,6 @@ fn start_real_splash(
         args.push("--gpu-share".to_owned());
         args.push(cfg.splash_gpu_share.to_string());
     }
-    for h in &cfg.allowed_hosts {
-        if !h.is_empty() {
-            args.push("--allowed-host".to_owned());
-            args.push(h.clone());
-        }
-    }
 
     let mut cmd = Command::new(&python);
     cmd.args(&args)
@@ -644,15 +717,9 @@ fn start_real_splash(
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONUNBUFFERED", "1")
         .env("SPLASH_APP_PID", std::process::id().to_string())
-        .env_remove("SPLASH_API_KEY")
+        .env("SPLASH_API_KEY", token)
         .env_remove("SPLASH_PORT")
         .process_group(0);
-
-    if let Some(key) = &cfg.api_key {
-        if !key.is_empty() {
-            cmd.env("SPLASH_API_KEY", key);
-        }
-    }
 
     spawn_child_process(cmd, "splash", gen_id)
 }
@@ -691,20 +758,28 @@ fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<()
 
     std::thread::spawn(move || {
         let status = child.wait();
-        let mut guard = state().lock().unwrap();
-        if guard.generation != gen_id {
-            return;
-        }
-        guard.backend = ActiveBackend::None;
-        if guard.stop_requested {
-            guard.phase = "stopped".to_owned();
-            guard.load_stage.clear();
-        } else {
-            let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
-            guard.phase = "error".to_owned();
-            if guard.last_error.is_empty() {
-                guard.last_error = format!("Engine exited with code {code}");
+        let should_mark_offline = {
+            let mut guard = state().lock().unwrap();
+            if guard.generation != gen_id {
+                return;
             }
+            guard.backend = ActiveBackend::None;
+            guard.magpie_synced = false;
+            guard.magpie_model_slug.clear();
+            if guard.stop_requested {
+                guard.phase = "stopped".to_owned();
+                guard.load_stage.clear();
+            } else {
+                let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+                guard.phase = "error".to_owned();
+                if guard.last_error.is_empty() {
+                    guard.last_error = format!("Engine exited with code {code}");
+                }
+            }
+            guard.sync_magpie
+        };
+        if should_mark_offline {
+            let _ = magpie::mark_offline();
         }
     });
 
@@ -721,63 +796,74 @@ fn spawn_log_reader(pipe: Box<dyn Read + Send>, engine: String, gen_id: u64) {
 }
 
 fn handle_engine_line(engine: &str, line: &str, gen_id: u64) {
-    let Ok(mut guard) = state().lock() else {
-        return;
-    };
-    if guard.generation != gen_id {
-        return;
-    }
-
-    // Tensa JSON stdout protocol
-    if engine == "tensa" && line.starts_with('{') {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-            match v.get("event").and_then(|e| e.as_str()) {
-                Some("loading") => {
-                    guard.load_stage = "Loading Qwen4 weights onto Metal…".to_owned();
-                    guard.load_progress = 0.45;
-                }
-                Some("ready") => {
-                    guard.phase = "ready".to_owned();
-                    guard.load_stage = "Ready".to_owned();
-                    guard.load_progress = 1.0;
-                }
-                Some("error") => {
-                    guard.phase = "error".to_owned();
-                    if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
-                        guard.last_error = msg.to_owned();
-                    }
-                }
-                _ => {}
-            }
+    let mut became_ready = false;
+    {
+        let Ok(mut guard) = state().lock() else {
             return;
+        };
+        if guard.generation != gen_id {
+            return;
+        }
+
+        if engine == "tensa" && line.starts_with('{') {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                match v.get("event").and_then(|e| e.as_str()) {
+                    Some("loading") => {
+                        guard.load_stage = "Loading Qwen4 weights onto Metal…".to_owned();
+                        guard.load_progress = 0.45;
+                    }
+                    Some("ready") => {
+                        guard.phase = "ready".to_owned();
+                        guard.load_stage = "Ready".to_owned();
+                        guard.load_progress = 1.0;
+                        became_ready = true;
+                    }
+                    Some("error") => {
+                        guard.phase = "error".to_owned();
+                        if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
+                            guard.last_error = msg.to_owned();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else if line.contains("Ready ·") {
+            guard.phase = "ready".to_owned();
+            guard.load_stage = "Ready".to_owned();
+            guard.load_progress = 1.0;
+            became_ready = true;
+        } else if line.contains("Weights loaded") {
+            guard.load_stage = line.to_owned();
+            guard.load_progress = 0.55;
+        } else if line.contains("Warming up ·") {
+            guard.load_stage = line.to_owned();
+            guard.load_progress = 0.80;
+        } else if line.contains("Error ·") || line.starts_with("error:") {
+            guard.last_error = line.to_owned();
         }
     }
 
-    // Splash console lines
-    if line.contains("Ready ·") {
-        guard.phase = "ready".to_owned();
-        guard.load_stage = "Ready".to_owned();
-        guard.load_progress = 1.0;
-    } else if line.contains("Weights loaded") {
-        guard.load_stage = line.to_owned();
-        guard.load_progress = 0.55;
-    } else if line.contains("Warming up ·") {
-        guard.load_stage = line.to_owned();
-        guard.load_progress = 0.80;
-    } else if line.contains("Error ·") || line.starts_with("error:") {
-        guard.last_error = line.to_owned();
+    if became_ready {
+        spawn_magpie_sync_on_ready(gen_id);
     }
 }
 
 pub fn stop_engine(force: bool) -> Result<SupervisorSnapshot, String> {
-    let backend = {
+    let (backend, should_offline) = {
         let mut guard = state().lock().unwrap();
+        let was_active = !matches!(guard.backend, ActiveBackend::None);
+        let sync = guard.sync_magpie && (was_active || guard.magpie_synced);
         guard.stop_requested = true;
         guard.generation += 1;
         guard.phase = "stopped".to_owned();
+        guard.internal_port = 0;
+        guard.internal_token.clear();
         guard.load_stage.clear();
         guard.load_progress = 0.0;
-        std::mem::replace(&mut guard.backend, ActiveBackend::None)
+        guard.magpie_synced = false;
+        guard.magpie_model_slug.clear();
+        guard.magpie_error.clear();
+        (std::mem::replace(&mut guard.backend, ActiveBackend::None), sync)
     };
 
     match backend {
@@ -801,7 +887,6 @@ pub fn stop_engine(force: bool) -> Result<SupervisorSnapshot, String> {
                 libc::killpg(pid as i32, sig);
             }
             if !force {
-                // Ensure cleanup if graceful signal hangs
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(4));
                     unsafe {
@@ -809,6 +894,16 @@ pub fn stop_engine(force: bool) -> Result<SupervisorSnapshot, String> {
                     }
                 });
             }
+        }
+    }
+
+    if should_offline {
+        // Keep the `tensamo` provider in Magpie (preserving routing groups & fallback),
+        // while clearing exposed models (`models none`) so Magpie routes cleanly away.
+        if let Err(err) = magpie::mark_offline() {
+            push_log(&format!("Magpie · offline mark failed: {err}"));
+        } else {
+            push_log("Magpie · provider marked offline (models none)");
         }
     }
 
@@ -837,7 +932,6 @@ fn find_tensa_host_binary() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(macos_dir) = exe.parent() {
-            // Packaged .app/Contents/Resources/engines/tensamo-tensa-host
             candidates.push(macos_dir.join("../Resources/engines/tensamo-tensa-host"));
             candidates.push(macos_dir.join("tensamo-tensa-host"));
         }

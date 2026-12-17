@@ -51,12 +51,27 @@ const STRINGS = {
     // Sections
     secHardware: "Hardware",
     secModel: "Model",
+    secMagpie: "Magpie Gateway",
     secPerf: "Performance & Tuning",
     secMemory: "Memory",
     secSpeed: "Generation speed",
-    secAgents: "Launch agent",
+    secAgents: "Assign in Magpie",
     secSettings: "Settings",
     secLogs: "Engine Logs",
+
+    // Magpie
+    magpieConnected: "Synced",
+    magpieStandby: "Standby",
+    magpieOffline: "Magpie Stopped",
+    magpieMissing: "Not Installed",
+    magpieOpen: "Open Magpie",
+    magpieSync: "Sync",
+    magpieSubRunning: "Unified API via {url} · private loopback IPC",
+    magpieSubStopped: "Engine stopped · provider kept with models cleared",
+    magpieSubNotRunning: "Start Magpie so agents can reach tensamo/*",
+    magpieSubMissing: "Install Magpie.app to expose a unified API gateway",
+    agentAssigned: "Switched {agent} in Magpie to {slug}",
+    agentNeedServer: "Start the engine first to route {agent}",
 
     // Hardware
     hwSummary: "{chip} · {gpu} GPU · {ram} GB · {bw} GB/s",
@@ -114,8 +129,6 @@ const STRINGS = {
 
     // Agents
     agentNeedCtx: "{agent} works best with ≥ {need}K context",
-    agentLaunched: "Opened {agent} in {term}",
-    agentNeedServer: "Start the server first to launch {agent}",
 
     // Settings
     setRestartBanner: "Changes take effect after restarting the server",
@@ -125,13 +138,9 @@ const STRINGS = {
     setEngineReady: "Ready",
     setEngineMissing: "Not built/bundled",
     setTuningGroup: "Engine Performance Knobs",
-    setServerGroup: "Server & Access",
-    setAccessLocal: "This Mac",
-    setAccessNetwork: "Network",
-    setPort: "Port",
-    setPortBusy: "Port {port} is busy (suggested {free})",
-    setApiKey: "Network API Key (Keychain)",
-    setNewKey: "New Key",
+    setMagpieGroup: "Magpie Gateway & Lifecycle",
+    setMagpieAutoSync: "Auto-connect to Magpie",
+    setMagpieAutoSyncDesc: "Register tensamo provider on start and clear models (models none) on stop; no external port exposed",
     setIdleUnload: "Idle unload",
     setIdleNever: "Never",
     setGeneralGroup: "General",
@@ -140,7 +149,6 @@ const STRINGS = {
     setThemeSystem: "System",
     setThemeLight: "Light",
     setThemeDark: "Dark",
-    setTerminal: "Agent terminal",
     setLaunchLogin: "Launch at login",
     setOffline: "Offline mode (no Hub requests)",
     setNoVision: "Text only (skip vision projector)",
@@ -164,11 +172,10 @@ const STRINGS = {
     splashGpuShare: "GPU duty cycle (%)",
 
     // Notices
-    noticeCopiedUrl: "Copied server URL",
-    noticeCopiedKey: "Copied API key",
+    noticeCopiedSlug: "Copied {slug}",
+    noticeMagpieSynced: "Synced {slug} to Magpie",
     noticeAppliedRec: "Applied hardware-recommended settings",
     noticeAppliedBest: "Applied fastest measured config ({decode} tok/s)",
-    noticeKeyCreated: "Saved new API key in macOS Keychain",
     logsEmpty: "No engine output yet.",
   },
   "zh-Hans": {
@@ -218,12 +225,27 @@ const STRINGS = {
     // Sections
     secHardware: "硬件环境",
     secModel: "模型",
+    secMagpie: "Magpie 统一网关",
     secPerf: "性能推荐与调优",
     secMemory: "统一内存",
     secSpeed: "生成速度",
-    secAgents: "启动编码代理",
+    secAgents: "在 Magpie 中切换代理",
     secSettings: "设置",
     secLogs: "引擎日志",
+
+    // Magpie
+    magpieConnected: "已接入",
+    magpieStandby: "待命",
+    magpieOffline: "Magpie 未运行",
+    magpieMissing: "未安装",
+    magpieOpen: "打开 Magpie",
+    magpieSync: "立即同步",
+    magpieSubRunning: "对外统一接口：{url} · 内部私有回环通信",
+    magpieSubStopped: "引擎已停止 · 保留 Magpie 分组并清空模型列表",
+    magpieSubNotRunning: "请启动 Magpie，让所有代理通过统一网关调用 tensamo/*",
+    magpieSubMissing: "未检测到 /Applications/magpie.app",
+    agentAssigned: "已通过 Magpie 将 {agent} 切换为 {slug}",
+    agentNeedServer: "请先启动引擎再切换 {agent}",
 
     // Hardware
     hwSummary: "{chip} · {gpu} 核 GPU · {ram} GB · {bw} GB/s",
@@ -281,24 +303,18 @@ const STRINGS = {
 
     // Agents
     agentNeedCtx: "{agent} 建议上下文 ≥ {need}K",
-    agentLaunched: "已在 {term} 中启动 {agent}",
-    agentNeedServer: "请先启动服务再运行 {agent}",
 
     // Settings
-    setRestartBanner: "配置已更改，重启服务后生效",
+    setRestartBanner: "配置已更改，重启引擎后生效",
     setEngineGroup: "引擎与运行时",
     setSimMode: "模拟引擎模式（开发期）",
-    setSimModeDesc: "内置本地 HTTP 引擎模拟器，无需下载数十 GB 模型权重即可完整体验与测速",
+    setSimModeDesc: "内置本地回环引擎模拟器，无需下载数十 GB 模型权重即可完整体验与测速",
     setEngineReady: "已就绪",
     setEngineMissing: "未编译/打包",
     setTuningGroup: "引擎性能参数",
-    setServerGroup: "服务与访问",
-    setAccessLocal: "仅本机",
-    setAccessNetwork: "局域网",
-    setPort: "端口",
-    setPortBusy: "端口 {port} 已被占用（建议 {free}）",
-    setApiKey: "局域网 API Key（钥匙串）",
-    setNewKey: "重新生成",
+    setMagpieGroup: "Magpie 网关与生命周期",
+    setMagpieAutoSync: "自动接入 Magpie",
+    setMagpieAutoSyncDesc: "启动时自动向 Magpie 注册内部私有通道，停止时清空模型（保留分组）；Tensamo 自身不对外暴露端口",
     setIdleUnload: "空闲卸载",
     setIdleNever: "永不卸载",
     setGeneralGroup: "通用",
@@ -307,7 +323,6 @@ const STRINGS = {
     setThemeSystem: "跟随系统",
     setThemeLight: "浅色",
     setThemeDark: "深色",
-    setTerminal: "代理终端",
     setLaunchLogin: "开机自启",
     setOffline: "离线启动（不访问 HF）",
     setNoVision: "纯文本（关闭视觉投影器省内存）",
@@ -331,11 +346,10 @@ const STRINGS = {
     splashGpuShare: "GPU 占空比 (%)",
 
     // Notices
-    noticeCopiedUrl: "已复制服务地址",
-    noticeCopiedKey: "已复制 API Key",
+    noticeCopiedSlug: "已复制 {slug}",
+    noticeMagpieSynced: "已同步 {slug} 到 Magpie",
     noticeAppliedRec: "已应用本机硬件推荐参数",
     noticeAppliedBest: "已应用实测最快配置 ({decode} tok/s)",
-    noticeKeyCreated: "新 API Key 已存入 macOS 钥匙串",
     logsEmpty: "暂无引擎日志输出。",
   },
 } as const;
