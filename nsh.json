@@ -1,0 +1,30 @@
+{
+  "name": "Tensamo",
+  "id": "dev.tensamo.app",
+  "version": "0.1.0",
+  "build": 1,
+  "nsh": ">=0.9, <0.10",
+  "appearance": "system",
+  "theme": "src/ui/theme.json",
+  "macos": {
+    "activationPolicy": "accessory"
+  },
+  "application": {
+    "quitMode": "explicit"
+  },
+  "window": {
+    "title": "Tensamo",
+    "defaultSize": {
+      "width": 396,
+      "height": 680
+    },
+    "resizable": false,
+    "maximizable": false,
+    "closeOnPress": false
+  },
+  "dependencies": {
+    "tensamo-native": {
+      "path": "ext/tensamo-native"
+    }
+  }
+}

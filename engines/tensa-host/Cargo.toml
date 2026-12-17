@@ -1,0 +1,37 @@
+[package]
+name = "tensamo-tensa-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Tensamo's tensa engine host: links tensa as a library and serves its OpenAI/Anthropic API for one model"
+
+# Its own workspace: built with `cargo build --release` apart from the nsh app,
+# so the engine always runs optimized, even under `nsh run`'s debug builds.
+[workspace]
+
+[[bin]]
+name = "tensamo-tensa-host"
+path = "src/main.rs"
+
+[dependencies]
+# tensa, pinned to one commit of github.com/tyrchen/tensa (bump `rev` to upgrade).
+tensa = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa" }
+tensa-core = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa" }
+tensa-runtime = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa" }
+tensa-server = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa", default-features = false, features = ["qwen4"] }
+qwen4-rs-core = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa" }
+qwen4-rs-tokenizer = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa" }
+
+anyhow = "1"
+arc-swap = "1.9"
+clap = { version = "4.6", features = ["derive", "env"] }
+secrecy = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 16

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+echo "==> Packaging Tensamo.app with nsh..."
+nsh package --target macos --arch arm64
+
+APP="$ROOT/.nsh/out/Tensamo.app"
+ENGINES_RES="$APP/Contents/Resources/engines"
+mkdir -p "$ENGINES_RES"
+
+if [[ -x "$ROOT/engines/bin/tensamo-tensa-host" ]]; then
+  echo "==> Embedding tensamo-tensa-host into $ENGINES_RES"
+  cp "$ROOT/engines/bin/tensamo-tensa-host" "$ENGINES_RES/tensamo-tensa-host"
+else
+  echo "NOTE: engines/bin/tensamo-tensa-host not found (run scripts/build-engines.sh to embed Tensa)."
+fi
+
+if [[ -d "$ROOT/engines/splash-bundle" ]]; then
+  echo "==> Embedding bundled Splash runtime into $ENGINES_RES/splash"
+  rm -rf "$ENGINES_RES/splash"
+  cp -R "$ROOT/engines/splash-bundle" "$ENGINES_RES/splash"
+else
+  echo "NOTE: engines/splash-bundle not found (run scripts/bundle-splash.sh to embed Splash)."
+fi
+
+echo "==> Packaged $APP"

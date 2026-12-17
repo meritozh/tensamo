@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "tensamo-native",
+      "version": "0.1.0",
+      "path": "ext/tensamo-native",
+      "module": "tensamo-native"
+    }
+  ]
+}
