@@ -1428,7 +1428,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-backend"
 version = "0.5.5"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 dependencies = [
  "half",
  "safetensors",
@@ -1445,7 +1445,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-core"
 version = "0.5.5"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 dependencies = [
  "config",
  "secrecy",
@@ -1459,7 +1459,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-engine"
 version = "0.5.5"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 dependencies = [
  "half",
  "qwen4-rs-backend",
@@ -1475,7 +1475,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-tokenizer"
 version = "0.5.5"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 dependencies = [
  "llguidance",
  "minijinja",
@@ -1979,7 +1979,7 @@ dependencies = [
 [[package]]
 name = "tensa"
 version = "0.1.0"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 dependencies = [
  "tensa-core",
  "tensa-metal",
@@ -1989,7 +1989,7 @@ dependencies = [
 [[package]]
 name = "tensa-core"
 version = "0.1.0"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 dependencies = [
  "half",
  "safetensors",
@@ -2002,7 +2002,7 @@ dependencies = [
 [[package]]
 name = "tensa-cuda"
 version = "0.1.0"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 dependencies = [
  "cudarc",
  "tensa-core",
@@ -2012,7 +2012,7 @@ dependencies = [
 [[package]]
 name = "tensa-metal"
 version = "0.1.0"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 dependencies = [
  "dispatch2",
  "objc2",
@@ -2025,12 +2025,12 @@ dependencies = [
 [[package]]
 name = "tensa-metal-build"
 version = "0.1.0"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 
 [[package]]
 name = "tensa-ops"
 version = "0.1.0"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 dependencies = [
  "tensa-core",
  "tensa-metal",
@@ -2040,7 +2040,7 @@ dependencies = [
 [[package]]
 name = "tensa-runtime"
 version = "0.1.0"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 dependencies = [
  "rusqlite",
  "serde",
@@ -2055,7 +2055,7 @@ dependencies = [
 [[package]]
 name = "tensa-server"
 version = "0.1.0"
-source = "git+https://github.com/tyrchen/tensa?rev=49d28f4a8d952ea466d9d1270c32b680155583fa#49d28f4a8d952ea466d9d1270c32b680155583fa"
+source = "git+https://github.com/tyrchen/tensa?branch=master#49d28f4a8d952ea466d9d1270c32b680155583fa"
 dependencies = [
  "anyhow",
  "arc-swap",

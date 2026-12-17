@@ -14,13 +14,13 @@ name = "tensamo-tensa-host"
 path = "src/main.rs"
 
 [dependencies]
-# tensa, pinned to one commit of github.com/tyrchen/tensa (bump `rev` to upgrade).
-tensa = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa" }
-tensa-core = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa" }
-tensa-runtime = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa" }
-tensa-server = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa", default-features = false, features = ["qwen4"] }
-qwen4-rs-core = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa" }
-qwen4-rs-tokenizer = { git = "https://github.com/tyrchen/tensa", rev = "49d28f4a8d952ea466d9d1270c32b680155583fa" }
+# tensa, tracking the default branch (`master`) of github.com/tyrchen/tensa.
+tensa = { git = "https://github.com/tyrchen/tensa", branch = "master" }
+tensa-core = { git = "https://github.com/tyrchen/tensa", branch = "master" }
+tensa-runtime = { git = "https://github.com/tyrchen/tensa", branch = "master" }
+tensa-server = { git = "https://github.com/tyrchen/tensa", branch = "master", default-features = false, features = ["qwen4"] }
+qwen4-rs-core = { git = "https://github.com/tyrchen/tensa", branch = "master" }
+qwen4-rs-tokenizer = { git = "https://github.com/tyrchen/tensa", branch = "master" }
 
 anyhow = "1"
 arc-swap = "1.9"

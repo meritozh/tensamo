@@ -5,7 +5,7 @@ A native macOS menu-bar local model runner built with [nsh.dev](https://nsh.dev)
 ## Highlights
 
 - **Zero External CLI Dependencies**
-  - **Tensa (`engines/tensa-host`)**: Links `tyrchen/tensa` crates directly as pinned Rust library dependencies into an isolated release host binary.
+  - **Tensa (`engines/tensa-host`)**: Links `tyrchen/tensa` crates directly (tracking `master`) into an isolated release host binary.
   - **Splash (`scripts/bundle-splash.sh`)**: Embeds Splash's self-contained arm64 macOS runtime directly into `Tensamo.app/Contents/Resources/engines/splash`.
   - **Built-in Local HTTP Simulator (Dev Mode)**: Real `tokio` HTTP/1.1 + SSE server implementing OpenAI, Anthropic, Tensa, and Splash endpoints with Apple Silicon bandwidth/compute physics so every UI flow, live metric, and Auto-Tune benchmark works offline without downloading multi-GB weights.
 - **Hardware-Aware Performance Optimizer ("Measure + Recommend")**
