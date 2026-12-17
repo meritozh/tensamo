@@ -16,6 +16,9 @@ A native macOS menu-bar local model runner built with [nsh.dev](https://nsh.dev)
   - Tensamo never binds `0.0.0.0` or exposes a fixed public port. Each engine binds strictly to an OS-assigned ephemeral loopback port (`127.0.0.1:<random>`) protected by a per-session in-memory Bearer token (zero macOS Keychain prompts).
   - Automatically registers/updates the `tensamo` provider inside local **Magpie** (`magpie provider add/set/models`) on start, and clears exposed models (`magpie provider models tensamo none`) on stop/quit while preserving your Magpie routing groups and fallback rules.
   - One-click agent routing (`Claude`, `Codex`, `OpenCode`, `Pi`) directly via `magpie <agent> tensamo/<model>`.
+- **Automatic On-Demand Load & Idle TTL Unload**
+  - **Auto-Load (`lazyLoad`)**: Starts at `0 GB` GPU memory in standby while advertising the model to Magpie, automatically loading weights on the first request (`tensa` omits `--preload`; `splash` releases post-warmup weights; simulator boots unloaded).
+  - **Auto-Unload with Configurable TTL**: Supports preset TTLs (`30s`, `1m`, `5m`, `10m`, `30m`, `60m`) plus any custom TTL in seconds, with a live countdown in the Memory card and automatic GPU memory reclamation when idle.
 - **Syntha-Inspired Menu-Bar UX + Bilingual UI (简体中文 / English)**
   - Menu-bar tray icon with live `tok/s` badge, 30-segment memory & disk cache bars, live generation speed chart, and local `~/.cache/huggingface/hub` model discovery.
 

@@ -1,10 +1,11 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, Text, View, signal } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import {
   Badge,
   Button,
   Card,
   IconButton,
+  Input,
   SegmentedBar,
   SegmentedControl,
   Select,
@@ -14,10 +15,11 @@ import {
 import {
   activeEngine,
   activeTuning,
+  autoUnloadEnabled,
   engineAvailability,
-  idleUnloadMinutes,
   isServerRunning,
   launchAtLogin,
+  lazyLoadEnabled,
   magpieAutoSync,
   magpieStatus,
   offlineMode,
@@ -28,20 +30,23 @@ import {
   selectEngine,
   selectedModel,
   setAppLocale,
-  setIdleUnloadMinutes,
+  setAutoUnloadEnabled,
+  setLazyLoadEnabled,
   setMagpieAutoSync,
   setOfflineMode,
   setScreen,
   setSimulatedMode,
   setTheme,
+  setTtlSeconds,
   settingsDirty,
   simulatedMode,
   themeSetting,
   toggleLaunchAtLogin,
+  ttlSeconds,
   updateTuning,
   type ThemeSetting,
 } from "../store/appStore";
-import { formatBytes, localeSetting, t, type LocaleSetting } from "../i18n";
+import { formatBytes, formatTtl, localeSetting, t, type LocaleSetting } from "../i18n";
 
 export function SettingsScreen() {
   const avail = () => engineAvailability();
@@ -60,12 +65,35 @@ export function SettingsScreen() {
     }));
   };
 
-  const idleOptions = (): SelectOption[] => [
-    { value: "5", label: "5 min" },
-    { value: "10", label: "10 min" },
-    { value: "30", label: "30 min" },
-    { value: "0", label: t("setIdleNever") },
+  const TTL_PRESETS = [30, 60, 300, 600, 1800, 3600];
+  const ttlDraft = signal(String(ttlSeconds()));
+
+  const ttlPresetValue = () => {
+    const cur = ttlSeconds();
+    return TTL_PRESETS.includes(cur) ? String(cur) : "custom";
+  };
+
+  const ttlOptions = (): SelectOption[] => [
+    ...TTL_PRESETS.map((s) => ({ value: String(s), label: formatTtl(s) })),
+    { value: "custom", label: t("setTtlCustomTag") },
   ];
+
+  const handleTtlPreset = (val: string) => {
+    if (val === "custom") return;
+    const secs = Number(val);
+    if (Number.isFinite(secs) && secs >= 1) {
+      ttlDraft.set(String(secs));
+      setTtlSeconds(secs);
+    }
+  };
+
+  const handleCustomTtl = (raw: string) => {
+    ttlDraft.set(raw);
+    const secs = Number.parseInt(raw, 10);
+    if (Number.isFinite(secs) && secs >= 1) {
+      setTtlSeconds(secs);
+    }
+  };
 
   const concurrencyOptions: SelectOption[] = [1, 2, 4, 8].map((n) => ({
     value: String(n),
@@ -421,15 +449,51 @@ export function SettingsScreen() {
             onChange={(c) => setMagpieAutoSync(c)}
           />
 
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11.5px] text-foreground">{t("setIdleUnload")}</Text>
-            <View class="w-32">
-              <Select
-                value={String(idleUnloadMinutes())}
-                options={idleOptions()}
-                onChange={(v) => setIdleUnloadMinutes(Number(v))}
-              />
-            </View>
+          <View class="pt-2 border-t border-border gap-2">
+            <Switch
+              testID="lazy-load-switch"
+              checked={lazyLoadEnabled()}
+              label={t("setLazyLoad")}
+              description={t("setLazyLoadDesc")}
+              onChange={(c) => setLazyLoadEnabled(c)}
+            />
+
+            <Switch
+              testID="auto-unload-switch"
+              checked={autoUnloadEnabled()}
+              label={t("setAutoUnload")}
+              description={t("setAutoUnloadDesc")}
+              onChange={(c) => setAutoUnloadEnabled(c)}
+            />
+
+            <If when={autoUnloadEnabled()}>
+              <View class="gap-1.5 pl-1">
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[11.5px] text-foreground">{t("setIdleUnload")}</Text>
+                  <View class="w-32">
+                    <Select
+                      testID="ttl-preset-select"
+                      value={ttlPresetValue()}
+                      options={ttlOptions()}
+                      onChange={handleTtlPreset}
+                    />
+                  </View>
+                </View>
+
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[11.5px] text-foreground">{t("setTtlCustom")}</Text>
+                  <View class="w-24">
+                    <Input
+                      testID="ttl-seconds-input"
+                      value={ttlDraft()}
+                      monospace
+                      accessibilityLabel={t("setTtlCustom")}
+                      onChange={handleCustomTtl}
+                    />
+                  </View>
+                </View>
+              </View>
+            </If>
           </View>
 
           <Switch

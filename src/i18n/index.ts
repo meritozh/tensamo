@@ -111,8 +111,10 @@ const STRINGS = {
 
     // Memory card
     memOfBudget: "of {budget}",
-    memUnloaded: "Weights unloaded from GPU",
-    memIdleNote: "Unloads after {m} min idle",
+    memUnloaded: "Standby · auto-loads on request",
+    memAutoLoading: "Auto-loading weights…",
+    memUnloadsIn: "Unloads in {d}",
+    memIdleNote: "TTL {d}",
     memIdleOff: "Stays loaded",
     diskCache: "Prefix cache on disk",
     memPressureWarn: "Memory pressure rising",
@@ -141,7 +143,13 @@ const STRINGS = {
     setMagpieGroup: "Magpie Gateway & Lifecycle",
     setMagpieAutoSync: "Auto-connect to Magpie",
     setMagpieAutoSyncDesc: "Register tensamo provider on start and clear models (models none) on stop; no external port exposed",
-    setIdleUnload: "Idle unload",
+    setLazyLoad: "Auto-load on first request",
+    setLazyLoadDesc: "Start at 0 GB GPU memory in standby and load weights automatically when a request arrives",
+    setAutoUnload: "Auto-unload after idle TTL",
+    setAutoUnloadDesc: "Automatically free GPU memory back to 0 GB once idle longer than TTL",
+    setIdleUnload: "Idle TTL preset",
+    setTtlCustom: "Custom TTL (sec)",
+    setTtlCustomTag: "Custom",
     setIdleNever: "Never",
     setGeneralGroup: "General",
     setLanguage: "Language",
@@ -285,8 +293,10 @@ const STRINGS = {
 
     // Memory card
     memOfBudget: "上限 {budget}",
-    memUnloaded: "权重已从 GPU 内存释放",
-    memIdleNote: "空闲 {m} 分钟自动卸载",
+    memUnloaded: "待命 · 收到请求时自动加载",
+    memAutoLoading: "正在按需自动加载权重…",
+    memUnloadsIn: "{d} 后自动卸载",
+    memIdleNote: "空闲 TTL {d}",
     memIdleOff: "常驻内存",
     diskCache: "磁盘前缀缓存",
     memPressureWarn: "内存压力偏高",
@@ -315,7 +325,13 @@ const STRINGS = {
     setMagpieGroup: "Magpie 网关与生命周期",
     setMagpieAutoSync: "自动接入 Magpie",
     setMagpieAutoSyncDesc: "启动时自动向 Magpie 注册内部私有通道，停止时清空模型（保留分组）；Tensamo 自身不对外暴露端口",
-    setIdleUnload: "空闲卸载",
+    setLazyLoad: "按需自动加载（Auto-Load）",
+    setLazyLoadDesc: "启动时保持 0 GB 显存待命，收到首个推理请求时自动加载模型权重",
+    setAutoUnload: "空闲自动卸载（Auto-Unload）",
+    setAutoUnloadDesc: "无请求超过设定 TTL 后自动释放 GPU 显存归零，下次请求再自动加载",
+    setIdleUnload: "TTL 预设",
+    setTtlCustom: "自定义 TTL（秒）",
+    setTtlCustomTag: "自定义",
     setIdleNever: "永不卸载",
     setGeneralGroup: "通用",
     setLanguage: "界面语言",
@@ -408,4 +424,21 @@ export function formatDuration(ms: number): string {
   if (h > 0) return `${h} h ${m} min`;
   if (m > 0) return `${m} min ${s} s`;
   return `${s} s`;
+}
+
+export function formatTtl(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const zh = resolvedLocale() === "zh-Hans";
+  if (s >= 3600 && s % 3600 === 0) {
+    return zh ? `${s / 3600} 小时` : `${s / 3600} h`;
+  }
+  if (s >= 60 && s % 60 === 0) {
+    return zh ? `${s / 60} 分钟` : `${s / 60} min`;
+  }
+  if (s >= 60) {
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return zh ? `${m} 分 ${rem} 秒` : `${m}m ${rem}s`;
+  }
+  return zh ? `${s} 秒` : `${s}s`;
 }

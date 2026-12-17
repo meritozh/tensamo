@@ -40,6 +40,7 @@ pub struct SimConfig {
     pub base_ttft_ms: f64,
     pub draft_acceptance: f64,
     pub idle_release_s: u64,
+    pub lazy_load: bool,
     pub max_concurrency: u32,
     pub api_key: Option<String>,
     pub hw: HardwareProfile,
@@ -50,6 +51,8 @@ struct SimMetrics {
     started_at: Instant,
     released: AtomicBool,
     restoring: AtomicBool,
+    idle_ttl_s: AtomicU64,
+    last_activity_ms: AtomicU64,
     gpu_share: AtomicU64,
     active_requests: AtomicUsize,
     queued_requests: AtomicUsize,
@@ -72,6 +75,33 @@ pub struct RunningMockServer {
     metrics: Arc<SimMetrics>,
 }
 
+impl SimMetrics {
+    fn touch_activity(&self) {
+        let now = epoch_ms();
+        self.last_activity_ms.store(now, Ordering::Relaxed);
+    }
+
+    fn ttl_remaining_seconds(&self) -> Option<u64> {
+        let ttl = self.idle_ttl_s.load(Ordering::Relaxed);
+        if ttl == 0 || self.released.load(Ordering::Relaxed) {
+            return None;
+        }
+        if self.active_requests.load(Ordering::Relaxed) > 0 {
+            return Some(ttl);
+        }
+        let last = self.last_activity_ms.load(Ordering::Relaxed);
+        let elapsed_s = epoch_ms().saturating_sub(last) / 1000;
+        Some(ttl.saturating_sub(elapsed_s))
+    }
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 impl RunningMockServer {
     pub fn unload(&self) {
         self.metrics.released.store(true, Ordering::SeqCst);
@@ -81,6 +111,14 @@ impl RunningMockServer {
     pub fn load(&self) {
         self.metrics.released.store(false, Ordering::SeqCst);
         self.metrics.restoring.store(false, Ordering::SeqCst);
+        self.metrics.touch_activity();
+    }
+
+    pub fn set_ttl(&self, ttl_s: u64) {
+        self.metrics.idle_ttl_s.store(ttl_s, Ordering::SeqCst);
+        if !self.metrics.released.load(Ordering::Relaxed) {
+            self.metrics.touch_activity();
+        }
     }
 }
 
@@ -93,6 +131,7 @@ pub fn build_sim_config(
     port: u16,
     context_tokens: u32,
     idle_release_s: u64,
+    lazy_load: bool,
     max_concurrency: u32,
     api_key: Option<String>,
     tuning: &SimTuningParams,
@@ -235,6 +274,7 @@ pub fn build_sim_config(
         base_ttft_ms: ttft_base,
         draft_acceptance: draft_acc,
         idle_release_s,
+        lazy_load,
         max_concurrency: max_concurrency.max(1),
         api_key,
         hw: hw.clone(),
@@ -271,8 +311,10 @@ pub fn spawn_mock_server(
 
     let metrics = Arc::new(SimMetrics {
         started_at: Instant::now(),
-        released: AtomicBool::new(false),
+        released: AtomicBool::new(cfg.lazy_load),
         restoring: AtomicBool::new(false),
+        idle_ttl_s: AtomicU64::new(cfg.idle_release_s),
+        last_activity_ms: AtomicU64::new(epoch_ms()),
         gpu_share: AtomicU64::new(100),
         active_requests: AtomicUsize::new(0),
         queued_requests: AtomicUsize::new(0),
@@ -308,18 +350,44 @@ pub fn spawn_mock_server(
             }
         };
         log_cb(&format!(
-            "Ready · {} (simulated {}) · context {}K · http://{}",
+            "Ready · {} (simulated {}{}) · context {}K · TTL {} · http://{}",
             cfg_arc.model_id,
             cfg_arc.engine,
+            if cfg_arc.lazy_load { ", lazy auto-load" } else { "" },
             cfg_arc.context_tokens / 1024,
+            if cfg_arc.idle_release_s == 0 {
+                "off".to_owned()
+            } else {
+                format!("{}s", cfg_arc.idle_release_s)
+            },
             local_addr
         ));
+
+        let mut watchdog = tokio::time::interval(Duration::from_millis(500));
+        watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => {
                     log_cb("Stopping · releasing simulated engine resources");
                     break;
+                }
+                _ = watchdog.tick() => {
+                    let ttl = metrics_loop.idle_ttl_s.load(Ordering::Relaxed);
+                    if ttl > 0
+                        && !metrics_loop.released.load(Ordering::Relaxed)
+                        && !metrics_loop.restoring.load(Ordering::Relaxed)
+                        && metrics_loop.active_requests.load(Ordering::Relaxed) == 0
+                    {
+                        let last = metrics_loop.last_activity_ms.load(Ordering::Relaxed);
+                        let elapsed_ms = epoch_ms().saturating_sub(last);
+                        if elapsed_ms >= ttl.saturating_mul(1000) {
+                            metrics_loop.released.store(true, Ordering::SeqCst);
+                            log_cb(&format!(
+                                "Auto-unloaded · idle TTL ({ttl}s) reached; GPU memory freed to 0 GB"
+                            ));
+                        }
+                    }
                 }
                 accepted = listener.accept() => {
                     if let Ok((stream, _)) = accepted {
@@ -424,7 +492,10 @@ async fn handle_connection(
         }
         ("GET", "/v1/runtime/status") => {
             let released = metrics.released.load(Ordering::Relaxed);
+            let restoring = metrics.restoring.load(Ordering::Relaxed);
             let alloc = if released { 0 } else { cfg.base_memory_bytes };
+            let ttl = metrics.idle_ttl_s.load(Ordering::Relaxed);
+            let remaining = metrics.ttl_remaining_seconds();
             let body = json!({
                 "device_name": cfg.hw.chip_name,
                 "backend": "metal",
@@ -434,6 +505,9 @@ async fn handle_connection(
                 "device_allocated_bytes": alloc,
                 "tracked_model_bytes": alloc,
                 "loaded_models": if released { 0 } else { 1 },
+                "restoring": restoring,
+                "idle_ttl_seconds": if ttl == 0 { Value::Null } else { json!(ttl) },
+                "ttl_remaining_seconds": remaining,
                 "registered_models": 1
             })
             .to_string();
@@ -459,10 +533,11 @@ async fn handle_connection(
         }
         ("POST", "/v1/runtime/models/load") => {
             metrics.restoring.store(true, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(320)).await;
+            tokio::time::sleep(Duration::from_millis(240)).await;
             metrics.released.store(false, Ordering::SeqCst);
             metrics.restoring.store(false, Ordering::SeqCst);
-            log_cb("Weights restored in 0.32 s.");
+            metrics.touch_activity();
+            log_cb("Weights loaded in 0.24 s.");
             write_response(&mut stream, 200, "application/json", r#"{"loaded":true}"#).await
         }
         ("POST", "/v1/gpu-share") => {
@@ -511,13 +586,15 @@ async fn handle_inference(
     let prompt_chars = extract_prompt_chars(&req);
     let prompt_tokens = ((prompt_chars as f64) / 3.8).ceil().max(12.0) as u64;
 
-    // Auto-restore if unloaded
+    // Auto-load / auto-restore weights on demand if currently unloaded
+    metrics.touch_activity();
     if metrics.released.load(Ordering::Relaxed) {
         metrics.restoring.store(true, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(280)).await;
+        tokio::time::sleep(Duration::from_millis(240)).await;
         metrics.released.store(false, Ordering::SeqCst);
         metrics.restoring.store(false, Ordering::SeqCst);
-        log_cb("Weights restored in 0.28 s.");
+        metrics.touch_activity();
+        log_cb("Auto-loaded · weights loaded on demand in 0.24 s.");
     }
 
     let in_flight = metrics.active_requests.fetch_add(1, Ordering::SeqCst) + 1;
@@ -686,6 +763,7 @@ async fn handle_inference(
     let _actual_wall = decode_start.elapsed();
     let recorded_decode_ms = ((generated as f64 / effective_decode_tps) * 1000.0).max(1.0) as u64;
     metrics.active_requests.fetch_sub(1, Ordering::SeqCst);
+    metrics.touch_activity();
     metrics.completed_requests.fetch_add(1, Ordering::Relaxed);
     metrics.prompt_tokens_total.fetch_add(prompt_tokens, Ordering::Relaxed);
     metrics.output_tokens_total.fetch_add(generated as u64, Ordering::Relaxed);
@@ -740,6 +818,8 @@ fn render_splash_status(cfg: &SimConfig, m: &SimMetrics) -> Value {
     };
     let live_decode = m.last_decode_tps_x10.load(Ordering::Relaxed) as f64 / 10.0;
     let live_prefill = m.last_prefill_tps_x10.load(Ordering::Relaxed) as f64 / 10.0;
+    let idle_ttl = m.idle_ttl_s.load(Ordering::Relaxed);
+    let idle_ttl_val = if idle_ttl == 0 { Value::Null } else { json!(idle_ttl) };
 
     json!({
         "schema_version": 1,
@@ -751,7 +831,8 @@ fn render_splash_status(cfg: &SimConfig, m: &SimMetrics) -> Value {
         "admission": { "waiting": m.queued_requests.load(Ordering::Relaxed) },
         "gpu_share": { "percent": m.gpu_share.load(Ordering::Relaxed) },
         "weights": {
-            "idle_release_seconds": if cfg.idle_release_s == 0 { Value::Null } else { json!(cfg.idle_release_s) },
+            "idle_release_seconds": idle_ttl_val,
+            "ttl_remaining_seconds": m.ttl_remaining_seconds(),
             "released": released,
             "restoring": restoring
         },

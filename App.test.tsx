@@ -3,7 +3,12 @@ import { expect, open, test } from "nsh/test";
 // Disable Magpie mutation during automated headless tests so the developer's
 // live ~/.config/magpie/providers.json is never modified by unit tests.
 const TEST_STORAGE = {
-  "tensamo.settings.v1": JSON.stringify({ magpieAutoSync: false }),
+  "tensamo.settings.v1": JSON.stringify({
+    magpieAutoSync: false,
+    lazyLoad: false,
+    autoUnload: true,
+    ttlSeconds: 600,
+  }),
 };
 
 test("renders main panel with hardware summary, Magpie card, and toggles Chinese/English", async () => {
@@ -14,23 +19,20 @@ test("renders main panel with hardware summary, Magpie card, and toggles Chinese
     storage: TEST_STORAGE,
   });
 
-  // Defaults to Chinese UI
   expect(app.shows("text:Magpie 统一网关")).toBe(true);
   expect(app.shows("text:性能推荐与调优")).toBe(true);
   expect(app.shows("text:启动")).toBe(true);
 
-  // Switch to English via header quick toggle
   await app.press("id:locale-toggle");
   await app.waitFor("text:Magpie Gateway");
   expect(app.shows("text:Performance & Tuning")).toBe(true);
   expect(app.shows("text:Start")).toBe(true);
 
-  // Switch back to Chinese
   await app.press("id:locale-toggle");
   await app.waitFor("text:性能推荐与调优");
 });
 
-test("navigates to Settings and Logs screens and switches engines", async () => {
+test("navigates to Settings and Logs screens, switches engines, and shows TTL controls", async () => {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 396,
@@ -41,12 +43,13 @@ test("navigates to Settings and Logs screens and switches engines", async () => 
   await app.press("id:open-settings");
   await app.waitFor("id:pick-engine-tensa");
   expect(app.shows("text:自动接入 Magpie")).toBe(true);
+  expect(app.shows("text:按需自动加载（Auto-Load）")).toBe(true);
+  expect(app.shows("text:空闲自动卸载（Auto-Unload）")).toBe(true);
+  expect(app.shows("id:ttl-seconds-input")).toBe(true);
 
-  // Switch engine to Tensa and verify Tensa tuning knobs appear
   await app.press("id:pick-engine-tensa");
   await app.waitFor("text:Lightning MTP 投机解码");
 
-  // Switch back to Splash and verify Splash tuning knobs appear
   await app.press("id:pick-engine-splash");
   await app.waitFor("text:KV 缓存格式");
 
@@ -59,21 +62,37 @@ test("navigates to Settings and Logs screens and switches engines", async () => 
   await app.waitFor("id:main-action-btn");
 });
 
-test("starts simulated engine on ephemeral loopback port and stops cleanly", async () => {
+test("auto-loads model on first request and auto-unloads when idle TTL expires", async () => {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 396,
     height: 680,
     network: "live",
-    storage: TEST_STORAGE,
+    storage: {
+      "tensamo.settings.v1": JSON.stringify({
+        magpieAutoSync: false,
+        lazyLoad: true,
+        autoUnload: true,
+        ttlSeconds: 2,
+      }),
+    },
   });
 
+  // 1. Starts in 0 GB standby (auto-load ready)
   await app.press("id:main-action-btn");
-  await app.waitFor("text:就绪", { timeout: 5000 });
-  expect(app.shows("text:统一内存")).toBe(true);
-  expect(app.shows("text:生成速度")).toBe(true);
+  await app.waitFor("text:待命 · 收到请求时自动加载", { timeout: 4000 });
+  expect(app.shows("text:已卸载")).toBe(true);
+  expect(app.shows("text:0 GB")).toBe(true);
 
-  // Stop engine cleanly
+  // 2. Sending a prompt triggers automatic on-demand weight load
+  await app.press("id:test-prompt-btn");
+  await app.waitFor("text:就绪", { timeout: 5000 });
+
+  // 3. After 2s idle TTL expires, the Rust watchdog automatically unloads weights back to 0 GB
+  await app.waitFor("text:已卸载", { timeout: 6000 });
+  expect(app.shows("text:0 GB")).toBe(true);
+
+  // Clean shutdown
   await app.press("id:main-action-btn");
   await app.waitFor("text:已停止", { timeout: 4000 });
 });

@@ -25,8 +25,8 @@ import {
   currentModelBenchmarks,
   cycleTheme,
   derivedPhase,
+  effectiveTtlSeconds,
   hardware,
-  idleUnloadMinutes,
   isServerRunning,
   liveHardware,
   liveMetrics,
@@ -56,7 +56,7 @@ import {
 } from "../store/appStore";
 import type { EngineId } from "../engines/catalog";
 import type { WorkloadGoal } from "../engines/advisor";
-import { formatBytes, formatDuration, resolvedLocale, t, toggleLocale } from "../i18n";
+import { formatBytes, formatDuration, formatTtl, resolvedLocale, t, toggleLocale } from "../i18n";
 
 export function MainPanel() {
   const hw = () => hardware();
@@ -614,33 +614,46 @@ export function MainPanel() {
           </If>
         </Card>
 
-        {/* Memory Card */}
+        {/* Memory Card (shows live TTL countdown & auto-load standby state) */}
         <If when={isServerRunning()}>
           <Card
             title={t("secMemory")}
             right={
-              <Text class="text-[10.5px] text-muted-foreground">
-                {idleUnloadMinutes() > 0
-                  ? t("memIdleNote", { m: idleUnloadMinutes() })
-                  : t("memIdleOff")}
-              </Text>
+              <BaseButton
+                testID="memory-ttl-chip"
+                accessibilityLabel={t("setIdleUnload")}
+                onPress={() => setScreen("settings")}
+                class="rounded px-1.5 py-0.5 hover:bg-secondary"
+              >
+                <Text class="text-[10.5px] text-muted-foreground tabular-nums">
+                  {m().restoring
+                    ? t("memAutoLoading")
+                    : !m().released && m().ttlRemainingSeconds !== null
+                      ? t("memUnloadsIn", { d: formatTtl(m().ttlRemainingSeconds!) })
+                      : effectiveTtlSeconds() > 0
+                        ? t("memIdleNote", { d: formatTtl(effectiveTtlSeconds()) })
+                        : t("memIdleOff")}
+                </Text>
+              </BaseButton>
             }
           >
             <SegmentedBar ratio={m().released ? 0 : liveMemRatio()} tone={liveMemTone()} />
 
             <View class="flex-row items-center justify-between gap-2">
-              <View class="flex-row items-baseline gap-1.5">
+              <View class="flex-row items-baseline gap-1.5 flex-1">
                 <Text class="text-[16px] font-semibold text-foreground tabular-nums">
                   {m().released ? "0 GB" : formatBytes(m().memoryUsedBytes)}
                 </Text>
-                <Text class="text-[11px] text-muted-foreground tabular-nums">
-                  {m().released
-                    ? t("memUnloaded")
-                    : t("memOfBudget", {
-                        budget: formatBytes(
-                          m().memoryBudgetBytes || hw().recommendedWorkingSetBytes,
-                        ),
-                      })}
+                <Text class="truncate text-[11px] text-muted-foreground tabular-nums">
+                  {m().restoring
+                    ? t("memAutoLoading")
+                    : m().released
+                      ? t("memUnloaded")
+                      : t("memOfBudget", {
+                          budget: formatBytes(
+                            m().memoryBudgetBytes || hw().recommendedWorkingSetBytes,
+                          ),
+                        })}
                 </Text>
               </View>
 

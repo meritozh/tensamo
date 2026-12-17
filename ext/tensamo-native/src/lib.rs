@@ -110,6 +110,11 @@ impl Engines {
     pub fn load_simulated() -> bool {
         supervisor::load_mock_if_active()
     }
+
+    /// Live-updates idle auto-unload TTL (seconds; 0 disables) when simulated server is active.
+    pub fn set_ttl_simulated(ttl_seconds: u32) -> bool {
+        supervisor::set_ttl_if_simulated(ttl_seconds)
+    }
 }
 
 /// Magpie unified gateway integration.

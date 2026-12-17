@@ -54,6 +54,7 @@ export interface LiveMetrics {
   diskLimitBytes: number;
   released: boolean;
   restoring: boolean;
+  ttlRemainingSeconds: number | null;
   activeRequests: number;
   queuedRequests: number;
   completedRequests: number;
@@ -124,6 +125,7 @@ const EMPTY_METRICS: LiveMetrics = {
   diskLimitBytes: 0,
   released: false,
   restoring: false,
+  ttlRemainingSeconds: null,
   activeRequests: 0,
   queuedRequests: 0,
   completedRequests: 0,
@@ -155,7 +157,9 @@ const goalSig = signal<WorkloadGoal>("solo");
 const tuningSig = signal<TuningConfig>(
   defaultTuningForHardware(DEFAULT_HW, "splash", CURATED_MODELS[0], "solo"),
 );
-const idleMinutesSig = signal<number>(10);
+const lazyLoadSig = signal<boolean>(true);
+const autoUnloadSig = signal<boolean>(true);
+const ttlSecondsSig = signal<number>(600);
 const offlineSig = signal<boolean>(true);
 const themeSig = signal<ThemeSetting>("system");
 const launchAtLoginSig = signal<boolean>(false);
@@ -195,6 +199,7 @@ let initialized = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 let lastCompletedCount = 0;
+let lastActivityAtMs = Date.now();
 
 // --- Exported read accessors ---
 export const currentScreen = () => screenSig();
@@ -215,7 +220,12 @@ export const magpieAutoSync = () => magpieAutoSyncSig();
 export const selectedModelId = () => selectedModelIdSig();
 export const workloadGoal = () => goalSig();
 export const activeTuning = () => tuningSig();
-export const idleUnloadMinutes = () => idleMinutesSig();
+export const lazyLoadEnabled = () => lazyLoadSig();
+export const autoUnloadEnabled = () => autoUnloadSig();
+export const ttlSeconds = () => ttlSecondsSig();
+export const effectiveTtlSeconds = computed<number>(() =>
+  autoUnloadSig() ? Math.max(1, ttlSecondsSig()) : 0,
+);
 export const offlineMode = () => offlineSig();
 export const themeSetting = () => themeSig();
 export const launchAtLogin = () => launchAtLoginSig();
@@ -363,6 +373,9 @@ async function loadPersistedState() {
         modelId: string;
         goal: WorkloadGoal;
         tuning: TuningConfig;
+        lazyLoad: boolean;
+        autoUnload: boolean;
+        ttlSeconds: number;
         idleMinutes: number;
         offline: boolean;
         theme: ThemeSetting;
@@ -378,7 +391,18 @@ async function loadPersistedState() {
       }
       if (saved.goal) goalSig.set(saved.goal);
       if (saved.tuning) tuningSig.set({ ...tuningSig(), ...saved.tuning });
-      if (typeof saved.idleMinutes === "number") idleMinutesSig.set(saved.idleMinutes);
+      if (typeof saved.lazyLoad === "boolean") lazyLoadSig.set(saved.lazyLoad);
+      if (typeof saved.autoUnload === "boolean") autoUnloadSig.set(saved.autoUnload);
+      if (typeof saved.ttlSeconds === "number" && saved.ttlSeconds >= 1) {
+        ttlSecondsSig.set(Math.floor(saved.ttlSeconds));
+      } else if (typeof saved.idleMinutes === "number") {
+        if (saved.idleMinutes <= 0) {
+          autoUnloadSig.set(false);
+        } else {
+          autoUnloadSig.set(true);
+          ttlSecondsSig.set(Math.floor(saved.idleMinutes * 60));
+        }
+      }
       if (typeof saved.offline === "boolean") offlineSig.set(saved.offline);
       if (saved.theme) {
         themeSig.set(saved.theme);
@@ -407,7 +431,9 @@ function persistSettings() {
     modelId: selectedModelIdSig(),
     goal: goalSig(),
     tuning: tuningSig(),
-    idleMinutes: idleMinutesSig(),
+    lazyLoad: lazyLoadSig(),
+    autoUnload: autoUnloadSig(),
+    ttlSeconds: ttlSecondsSig(),
     offline: offlineSig(),
     theme: themeSig(),
     locale: localeSetting(),
@@ -495,9 +521,39 @@ export function applyBestMeasuredConfig() {
   }
 }
 
-export function setIdleUnloadMinutes(min: number) {
-  idleMinutesSig.set(min);
+export function setLazyLoadEnabled(enabled: boolean) {
+  lazyLoadSig.set(enabled);
   if (isServerRunning()) settingsDirtySig.set(true);
+  persistSettings();
+}
+
+export function setAutoUnloadEnabled(enabled: boolean) {
+  autoUnloadSig.set(enabled);
+  const eff = effectiveTtlSeconds();
+  if (isServerRunning()) {
+    if (supervisorSig().simulated) {
+      Engines.setTtlSimulated(eff);
+      lastActivityAtMs = Date.now();
+    } else {
+      settingsDirtySig.set(true);
+    }
+  }
+  persistSettings();
+}
+
+export function setTtlSeconds(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds < 1) return;
+  const clamped = Math.min(86_400, Math.max(1, Math.floor(seconds)));
+  ttlSecondsSig.set(clamped);
+  if (!autoUnloadSig()) autoUnloadSig.set(true);
+  if (isServerRunning()) {
+    if (supervisorSig().simulated) {
+      Engines.setTtlSimulated(clamped);
+      lastActivityAtMs = Date.now();
+    } else {
+      settingsDirtySig.set(true);
+    }
+  }
   persistSettings();
 }
 
@@ -604,7 +660,8 @@ export function startServer(overrideTuning?: TuningConfig, syncOverride?: boolea
       modelPath: model.localPath ?? null,
       maxContext: tuning.maxContext,
       effectiveContext,
-      idleReleaseS: idleMinutesSig() * 60,
+      idleReleaseS: effectiveTtlSeconds(),
+      lazyLoad: lazyLoadSig(),
       noVision: tuning.noVision,
       offline: offlineSig(),
       maxConcurrency: tuning.maxConcurrency,
@@ -627,8 +684,10 @@ export function startServer(overrideTuning?: TuningConfig, syncOverride?: boolea
       splashGpuShare: tuning.splashGpuShare,
     });
     supervisorSig.set(snap);
+    lastActivityAtMs = Date.now();
     metricsSig.set({
       ...EMPTY_METRICS,
+      released: lazyLoadSig(),
       memoryBudgetBytes: hardwareSig().recommendedWorkingSetBytes,
     });
     lastCompletedCount = 0;
@@ -667,7 +726,12 @@ export async function unloadWeights() {
   const sup = supervisorSig();
   if (sup.simulated) {
     Engines.unloadSimulated();
-    metricsSig.update((m) => ({ ...m, released: true, memoryUsedBytes: 0 }));
+    metricsSig.update((m) => ({
+      ...m,
+      released: true,
+      memoryUsedBytes: 0,
+      ttlRemainingSeconds: null,
+    }));
     return;
   }
   const url =
@@ -944,6 +1008,8 @@ async function pollTick() {
             device_allocated_bytes?: number;
             memory_budget_bytes?: number;
             loaded_models?: number;
+            restoring?: boolean;
+            ttl_remaining_seconds?: number | null;
           })
         : {};
       const prom = mRes.ok ? parsePrometheus(await mRes.text()) : {};
@@ -952,6 +1018,8 @@ async function pollTick() {
       const prefill = prom.qwen4_prefill_tok_per_sec ?? 0;
       const ttftSum = prom.qwen4_ttft_seconds_total ?? 0;
       const ttftMs = completed > 0 ? (ttftSum / completed) * 1000 : 0;
+      const released = (rt.loaded_models ?? 1) === 0;
+      const active = prom.qwen4_in_flight_requests ?? 0;
 
       updateMetricsSample({
         memoryUsedBytes: rt.device_allocated_bytes ?? prom.qwen4_gpu_memory_bytes ?? 0,
@@ -961,9 +1029,15 @@ async function pollTick() {
           hardwareSig().recommendedWorkingSetBytes,
         diskUsedBytes: 0,
         diskLimitBytes: 0,
-        released: (rt.loaded_models ?? 1) === 0,
-        restoring: false,
-        activeRequests: prom.qwen4_in_flight_requests ?? 0,
+        released,
+        restoring: Boolean(rt.restoring),
+        ttlRemainingSeconds: computeTtlRemaining(
+          rt.ttl_remaining_seconds,
+          released,
+          active,
+          completed,
+        ),
+        activeRequests: active,
         queuedRequests: 0,
         completedRequests: completed,
         liveDecodeTps: liveDecode,
@@ -978,7 +1052,11 @@ async function pollTick() {
       ]);
       const st = stRes.ok
         ? ((await stRes.json()) as {
-            weights?: { released?: boolean; restoring?: boolean };
+            weights?: {
+              released?: boolean;
+              restoring?: boolean;
+              ttl_remaining_seconds?: number | null;
+            };
             memory_actual?: { current_bytes?: number };
             memory_plan?: { budget?: { hard_budget_bytes?: number } };
             disk?: { used_bytes?: number; limit_bytes?: number };
@@ -1000,6 +1078,9 @@ async function pollTick() {
         prom.splash_prefill_tokens_per_second ??
         st.metrics?.prefill_tokens_per_second ??
         0;
+      const released = Boolean(st.weights?.released);
+      const active =
+        (prom.splash_scheduler_decoding ?? 0) + (prom.splash_scheduler_prefilling ?? 0);
 
       updateMetricsSample({
         memoryUsedBytes:
@@ -1010,10 +1091,15 @@ async function pollTick() {
           hardwareSig().recommendedWorkingSetBytes,
         diskUsedBytes: prom.splash_disk_used_bytes ?? st.disk?.used_bytes ?? 0,
         diskLimitBytes: prom.splash_disk_limit_bytes ?? st.disk?.limit_bytes ?? 0,
-        released: Boolean(st.weights?.released),
+        released,
         restoring: Boolean(st.weights?.restoring),
-        activeRequests:
-          (prom.splash_scheduler_decoding ?? 0) + (prom.splash_scheduler_prefilling ?? 0),
+        ttlRemainingSeconds: computeTtlRemaining(
+          st.weights?.ttl_remaining_seconds,
+          released,
+          active,
+          completed,
+        ),
+        activeRequests: active,
         queuedRequests: prom.splash_scheduler_queued ?? 0,
         completedRequests: completed,
         liveDecodeTps: liveDecode,
@@ -1026,6 +1112,25 @@ async function pollTick() {
   } catch {
     // Engine warming up or transient poll failure
   }
+}
+
+function computeTtlRemaining(
+  reported: number | null | undefined,
+  released: boolean,
+  active: number,
+  completed: number,
+): number | null {
+  if (active > 0 || completed > lastCompletedCount) {
+    lastActivityAtMs = Date.now();
+  }
+  if (released) return null;
+  if (typeof reported === "number" && Number.isFinite(reported)) {
+    return Math.max(0, Math.floor(reported));
+  }
+  const ttl = effectiveTtlSeconds();
+  if (ttl <= 0) return null;
+  const elapsed = Math.floor((Date.now() - lastActivityAtMs) / 1000);
+  return Math.max(0, ttl - elapsed);
 }
 
 function updateMetricsSample(next: Omit<LiveMetrics, "avgDecodeTps" | "history">) {

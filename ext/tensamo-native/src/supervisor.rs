@@ -56,8 +56,10 @@ pub struct EngineStartConfig {
     pub max_context: u32,
     /// Effective context tokens advertised to Magpie.
     pub effective_context: u32,
-    /// Idle unload seconds (`0` = never unload).
+    /// Idle unload TTL in seconds (`0` = keep loaded / disable auto-unload).
     pub idle_release_s: u32,
+    /// When `true`, start in standby (0 GB GPU memory) and auto-load weights on the first request.
+    pub lazy_load: bool,
     /// Disable vision projector when true.
     pub no_vision: bool,
     /// Start in offline mode (no Hugging Face requests on start).
@@ -123,6 +125,7 @@ struct SupervisorState {
     internal_port: u32,
     internal_token: String,
     effective_context: u32,
+    lazy_load: bool,
     load_stage: String,
     load_progress: f64,
     started_at_ms: f64,
@@ -147,6 +150,7 @@ impl Default for SupervisorState {
             internal_port: 0,
             internal_token: String::new(),
             effective_context: 131_072,
+            lazy_load: true,
             load_stage: String::new(),
             load_progress: 0.0,
             started_at_ms: 0.0,
@@ -423,6 +427,7 @@ pub fn start_engine(cfg: EngineStartConfig) -> Result<SupervisorSnapshot, String
         guard.internal_port = port as u32;
         guard.internal_token = token.clone();
         guard.effective_context = effective_ctx;
+        guard.lazy_load = cfg.lazy_load;
         guard.load_stage = "Initializing engine…".to_owned();
         guard.load_progress = 0.1;
         guard.started_at_ms = now_ms();
@@ -480,6 +485,7 @@ fn start_simulated(
         port,
         context_tokens,
         cfg.idle_release_s as u64,
+        cfg.lazy_load,
         cfg.max_concurrency.max(1),
         Some(token),
         &tuning,
@@ -506,7 +512,23 @@ fn start_simulated(
     }
 
     let engine_name = cfg.engine.clone();
+    let lazy_load = cfg.lazy_load;
     runtime().spawn(async move {
+        if lazy_load {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            {
+                let mut guard = state().lock().unwrap();
+                if guard.generation != gen_id || guard.stop_requested {
+                    return;
+                }
+                guard.phase = "ready".to_owned();
+                guard.load_stage = "Standby (0 GB · auto-loads on demand)".to_owned();
+                guard.load_progress = 1.0;
+            }
+            push_log("Ready · standby at 0 GB GPU memory (auto-loads on first request).");
+            spawn_magpie_sync_on_ready(gen_id);
+            return;
+        }
         tokio::time::sleep(Duration::from_millis(220)).await;
         {
             let mut guard = state().lock().unwrap();
@@ -569,7 +591,6 @@ fn start_real_tensa(
         data_dir.display().to_string(),
         "--keep-alive-s".to_owned(),
         cfg.idle_release_s.to_string(),
-        "--preload".to_owned(),
         "--parent-pid".to_owned(),
         std::process::id().to_string(),
         "--mtp".to_owned(),
@@ -579,6 +600,9 @@ fn start_real_tensa(
         "--ple-resident".to_owned(),
         if cfg.tensa_ple_resident { "on" } else { "off" }.to_owned(),
     ];
+    if !cfg.lazy_load {
+        args.push("--preload".to_owned());
+    }
     if !cfg.tensa_profile.is_empty() {
         args.push("--profile".to_owned());
         args.push(cfg.tensa_profile.clone());
@@ -845,7 +869,37 @@ fn handle_engine_line(engine: &str, line: &str, gen_id: u64) {
 
     if became_ready {
         spawn_magpie_sync_on_ready(gen_id);
+        // If Splash started with lazy_load enabled, release warmed weights right after Ready
+        // so it sits at 0 GB GPU memory until the first incoming request restores them.
+        let splash_lazy = {
+            let guard = state().lock().unwrap();
+            guard.generation == gen_id
+                && guard.engine == "splash"
+                && !guard.simulated
+                && guard.lazy_load
+                && guard.internal_port > 0
+        };
+        if splash_lazy {
+            let (port, token) = {
+                let guard = state().lock().unwrap();
+                (guard.internal_port, guard.internal_token.clone())
+            };
+            runtime().spawn(async move {
+                let _ = release_splash_weights(port, &token).await;
+            });
+        }
     }
+}
+
+async fn release_splash_weights(port: u32, token: &str) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port as u16)).await?;
+    let req = format!(
+        "POST /v1/memory/release HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    stream.write_all(req.as_bytes()).await?;
+    stream.flush().await?;
+    Ok(())
 }
 
 pub fn stop_engine(force: bool) -> Result<SupervisorSnapshot, String> {
@@ -923,6 +977,16 @@ pub fn load_mock_if_active() -> bool {
     let guard = state().lock().unwrap();
     if let ActiveBackend::Mock(server) = &guard.backend {
         server.load();
+        return true;
+    }
+    false
+}
+
+/// Live-updates the idle auto-unload TTL (seconds; 0 disables) on the simulated server.
+pub fn set_ttl_if_simulated(ttl_seconds: u32) -> bool {
+    let guard = state().lock().unwrap();
+    if let ActiveBackend::Mock(server) = &guard.backend {
+        server.set_ttl(ttl_seconds as u64);
         return true;
     }
     false
