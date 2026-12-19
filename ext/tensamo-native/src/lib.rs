@@ -8,6 +8,7 @@ mod hardware;
 mod magpie;
 mod mock_server;
 mod models;
+mod modelscope_proxy;
 mod supervisor;
 
 use nsh_core::prelude::*;

@@ -5,6 +5,7 @@ export interface SegmentedOption<T extends string> {
   value: T;
   label: string;
   disabled?: boolean;
+  testID?: string;
 }
 
 export interface SegmentedControlProps<T extends string> {
@@ -22,6 +23,7 @@ export function SegmentedControl<T extends string>(props: SegmentedControlProps<
       <Each of={props.options}>
         {(opt) => (
           <Tab
+            testID={opt().testID}
             selected={props.value === opt().value}
             disabled={opt().disabled}
             onPress={() => props.onChange(opt().value)}

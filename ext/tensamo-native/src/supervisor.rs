@@ -22,6 +22,7 @@ use crate::{
     hardware::probe_profile,
     magpie,
     mock_server::{RunningMockServer, SimTuningParams, build_sim_config, spawn_mock_server},
+    modelscope_proxy,
 };
 
 const MAX_LOGS: usize = 400;
@@ -62,8 +63,12 @@ pub struct EngineStartConfig {
     pub lazy_load: bool,
     /// Disable vision projector when true.
     pub no_vision: bool,
-    /// Start in offline mode (no Hugging Face requests on start).
+    /// Start in offline mode (no remote Hub requests on start).
     pub offline: bool,
+    /// Model download source: `"modelscope"`, `"huggingface"`, or `"custom"`.
+    pub download_source: String,
+    /// Optional custom Hugging Face mirror URL (used when `download_source == "custom"`).
+    pub custom_mirror_url: String,
     /// Max concurrent request lanes.
     pub max_concurrency: u32,
     /// Optional GPU memory budget in GiB (`0` = auto).
@@ -239,7 +244,7 @@ pub fn check_availability() -> EngineAvailability {
             true,
             p.display().to_string(),
             "0.1.0 (library host)".to_owned(),
-            "Linked directly against tyrchen/tensa crates.".to_owned(),
+            "Linked directly against meritozh/tensa (dev) crates.".to_owned(),
         ),
         None => (
             false,
@@ -495,9 +500,15 @@ fn start_simulated(
         push_log(line);
     });
 
+    let source_label = describe_download_source(&cfg.download_source, &cfg.custom_mirror_url);
     push_log(&format!(
-        "Loading · {} on {} ({}, {} GB/s, {} GPU cores) [Simulated · internal loopback]",
-        cfg.model_id, hw.chip_name, hw.metal_version, hw.bandwidth_gbps as u32, hw.gpu_cores
+        "Loading · {} on {} ({}, {} GB/s, {} GPU cores) [Simulated · internal loopback · {}]",
+        cfg.model_id,
+        hw.chip_name,
+        hw.metal_version,
+        hw.bandwidth_gbps as u32,
+        hw.gpu_cores,
+        source_label
     ));
 
     let running = spawn_mock_server(runtime().handle(), sim_cfg, log_fn)?;
@@ -572,9 +583,6 @@ fn start_real_tensa(
                 .to_owned(),
         );
     };
-    let Some(model_dir) = cfg.model_path.clone().filter(|s| !s.is_empty()) else {
-        return Err("Tensa requires a local Qwen4 MLX checkpoint directory.".to_owned());
-    };
 
     let data_dir = tensamo_data_dir().join("tensa");
     let _ = std::fs::create_dir_all(&data_dir);
@@ -583,8 +591,6 @@ fn start_real_tensa(
         "serve".to_owned(),
         "--bind".to_owned(),
         format!("127.0.0.1:{port}"),
-        "--model-dir".to_owned(),
-        model_dir,
         "--model-id".to_owned(),
         cfg.model_id.clone(),
         "--data-dir".to_owned(),
@@ -600,6 +606,15 @@ fn start_real_tensa(
         "--ple-resident".to_owned(),
         if cfg.tensa_ple_resident { "on" } else { "off" }.to_owned(),
     ];
+    if let Some(model_dir) = cfg.model_path.clone().filter(|s| !s.is_empty()) {
+        if Path::new(&model_dir).exists() {
+            args.push("--model-dir".to_owned());
+            args.push(model_dir);
+        }
+    }
+    if cfg.offline {
+        args.push("--offline".to_owned());
+    }
     if !cfg.lazy_load {
         args.push("--preload".to_owned());
     }
@@ -631,6 +646,8 @@ fn start_real_tensa(
         .stderr(Stdio::piped())
         .env("TENSAMO_API_KEY", token)
         .process_group(0);
+
+    apply_hub_env(&mut cmd, "Tensa", &cfg.download_source, &cfg.custom_mirror_url)?;
 
     spawn_child_process(cmd, "tensa", gen_id)
 }
@@ -745,7 +762,127 @@ fn start_real_splash(
         .env_remove("SPLASH_PORT")
         .process_group(0);
 
+    apply_hub_env(&mut cmd, "Splash", &cfg.download_source, &cfg.custom_mirror_url)?;
+
     spawn_child_process(cmd, "splash", gen_id)
+}
+
+fn describe_download_source(source: &str, custom_mirror: &str) -> String {
+    match source.trim().to_ascii_lowercase().as_str() {
+        "huggingface" | "hf" => "Hugging Face (https://huggingface.co)".to_owned(),
+        "custom" => {
+            let trimmed = custom_mirror.trim();
+            if trimmed.is_empty() {
+                "Hugging Face (https://huggingface.co)".to_owned()
+            } else {
+                format!("Mirror ({trimmed})")
+            }
+        }
+        _ => "ModelScope (https://www.modelscope.cn/models)".to_owned(),
+    }
+}
+
+fn is_modelscope_url(raw: &str) -> bool {
+    url::Url::parse(raw.trim()).ok().is_some_and(|u| {
+        let host = u.host_str().unwrap_or_default().to_ascii_lowercase();
+        host == "modelscope.cn" || host.ends_with(".modelscope.cn")
+    })
+}
+
+fn validate_mirror_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Custom mirror URL cannot be empty.".to_owned());
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| format!("Invalid custom mirror URL `{trimmed}`: {e}"))?;
+    match parsed.scheme() {
+        "https" => Ok(trimmed.trim_end_matches('/').to_owned()),
+        "http" => {
+            let host = parsed.host_str().unwrap_or_default();
+            if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+                Ok(trimmed.trim_end_matches('/').to_owned())
+            } else {
+                Err(format!(
+                    "Custom mirror URL must use https:// (got `{trimmed}`)"
+                ))
+            }
+        }
+        other => Err(format!("Unsupported custom mirror scheme `{other}`")),
+    }
+}
+
+/// Injects unified `HF_ENDPOINT` environment variables for both Splash and Tensa.
+/// When ModelScope is selected, routes traffic through Tensamo's local loopback
+/// HF-to-ModelScope adapter so neither engine needs ModelScope-specific patches.
+fn apply_hub_env(
+    cmd: &mut Command,
+    engine_label: &str,
+    source: &str,
+    custom_mirror: &str,
+) -> Result<(), String> {
+    let mode = source.trim().to_ascii_lowercase();
+    match mode.as_str() {
+        "huggingface" | "hf" => {
+            cmd.env("HF_ENDPOINT", "https://huggingface.co");
+            push_log(&format!(
+                "Hub · {engine_label} using Hugging Face (https://huggingface.co)"
+            ));
+            Ok(())
+        }
+        "custom" => {
+            let url = validate_mirror_url(custom_mirror)?;
+            if is_modelscope_url(&url) {
+                let adapter = modelscope_proxy::ensure_started(runtime().handle())?;
+                inject_loopback_hf_env(cmd, &adapter);
+                push_log(&format!(
+                    "Hub · {engine_label} using ModelScope mirror via local HF adapter ({adapter})"
+                ));
+            } else {
+                cmd.env("HF_ENDPOINT", &url).env("HF_HUB_DISABLE_XET", "1");
+                push_log(&format!(
+                    "Hub · {engine_label} using custom HF mirror ({url})"
+                ));
+            }
+            Ok(())
+        }
+        _ => {
+            let adapter = modelscope_proxy::ensure_started(runtime().handle())?;
+            inject_loopback_hf_env(cmd, &adapter);
+            push_log(&format!(
+                "Hub · {engine_label} using ModelScope mirror via local HF adapter ({adapter})"
+            ));
+            Ok(())
+        }
+    }
+}
+
+fn inject_loopback_hf_env(cmd: &mut Command, adapter_url: &str) {
+    let merged = merged_no_proxy(&["127.0.0.1", "localhost", "::1"]);
+    cmd.env("HF_ENDPOINT", adapter_url)
+        .env("HF_HUB_DISABLE_XET", "1")
+        .env("NO_PROXY", &merged)
+        .env("no_proxy", &merged)
+        .env_remove("HF_TOKEN")
+        .env_remove("HUGGING_FACE_HUB_TOKEN");
+}
+
+fn merged_no_proxy(required: &[&str]) -> String {
+    let existing = std::env::var("NO_PROXY")
+        .or_else(|_| std::env::var("no_proxy"))
+        .unwrap_or_default();
+    let mut entries: Vec<String> = existing
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    for host in required {
+        if !entries.iter().any(|e| e.eq_ignore_ascii_case(host)) {
+            entries.push((*host).to_owned());
+        }
+    }
+    entries.join(",")
 }
 
 fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<(), String> {
@@ -832,6 +969,24 @@ fn handle_engine_line(engine: &str, line: &str, gen_id: u64) {
         if engine == "tensa" && line.starts_with('{') {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
                 match v.get("event").and_then(|e| e.as_str()) {
+                    Some("downloading") => {
+                        let file = v.get("file").and_then(|x| x.as_str()).unwrap_or("weights");
+                        let idx = v.get("fileIndex").and_then(|x| x.as_u64()).unwrap_or(1);
+                        let total = v.get("totalFiles").and_then(|x| x.as_u64()).unwrap_or(1).max(1);
+                        let done = v.get("downloadedBytes").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let expected = v.get("totalBytes").and_then(|x| x.as_u64()).unwrap_or(0);
+                        if expected > 0 {
+                            let frac = (done as f64 / expected as f64).clamp(0.0, 1.0);
+                            guard.load_stage = format!(
+                                "Downloading {file} ({idx}/{total} · {}%)",
+                                (frac * 100.0).round() as u32
+                            );
+                            guard.load_progress = 0.1 + frac * 0.35;
+                        } else {
+                            guard.load_stage = format!("Downloading {file} ({idx}/{total})…");
+                            guard.load_progress = 0.25;
+                        }
+                    }
                     Some("loading") => {
                         guard.load_stage = "Loading Qwen4 weights onto Metal…".to_owned();
                         guard.load_progress = 0.45;
@@ -856,6 +1011,9 @@ fn handle_engine_line(engine: &str, line: &str, gen_id: u64) {
             guard.load_stage = "Ready".to_owned();
             guard.load_progress = 1.0;
             became_ready = true;
+        } else if line.starts_with("Downloading ") || line.starts_with("Fetching ") {
+            guard.load_stage = line.to_owned();
+            guard.load_progress = 0.30;
         } else if line.contains("Weights loaded") {
             guard.load_stage = line.to_owned();
             guard.load_progress = 0.55;
@@ -1004,6 +1162,9 @@ fn find_tensa_host_binary() -> Option<PathBuf> {
         candidates.push(cwd.join("engines/bin/tensamo-tensa-host"));
         candidates.push(cwd.join("engines/tensa-host/target/release/tensamo-tensa-host"));
     }
+    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    candidates.push(manifest_root.join("engines/bin/tensamo-tensa-host"));
+    candidates.push(manifest_root.join("engines/tensa-host/target/release/tensamo-tensa-host"));
     if let Ok(home) = std::env::var("HOME") {
         candidates.push(
             PathBuf::from(home)
@@ -1023,6 +1184,8 @@ fn find_splash_bundle_dir() -> Option<(PathBuf, String, &'static str)> {
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push((cwd.join("engines/splash-bundle"), "bundled"));
     }
+    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    candidates.push((manifest_root.join("engines/splash-bundle"), "bundled"));
     for (dir, kind) in candidates {
         if dir.join("python/bin/python3").is_file() && dir.join("install/launcher.py").is_file() {
             let ver = read_splash_version(&dir).unwrap_or_else(|| "1.8.2".to_owned());

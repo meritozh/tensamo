@@ -14,23 +14,26 @@ name = "tensamo-tensa-host"
 path = "src/main.rs"
 
 [dependencies]
-# tensa, tracking the default branch (`master`) of github.com/tyrchen/tensa.
-tensa = { git = "https://github.com/tyrchen/tensa", branch = "master" }
-tensa-core = { git = "https://github.com/tyrchen/tensa", branch = "master" }
-tensa-runtime = { git = "https://github.com/tyrchen/tensa", branch = "master" }
-tensa-server = { git = "https://github.com/tyrchen/tensa", branch = "master", default-features = false, features = ["qwen4"] }
-qwen4-rs-core = { git = "https://github.com/tyrchen/tensa", branch = "master" }
-qwen4-rs-tokenizer = { git = "https://github.com/tyrchen/tensa", branch = "master" }
+# tensa, tracking the `dev` branch of github.com/meritozh/tensa.
+tensa = { git = "https://github.com/meritozh/tensa", branch = "dev" }
+tensa-core = { git = "https://github.com/meritozh/tensa", branch = "dev" }
+tensa-runtime = { git = "https://github.com/meritozh/tensa", branch = "dev" }
+tensa-server = { git = "https://github.com/meritozh/tensa", branch = "dev", default-features = false, features = ["qwen4"] }
+qwen4-rs-core = { git = "https://github.com/meritozh/tensa", branch = "dev" }
+qwen4-rs-tokenizer = { git = "https://github.com/meritozh/tensa", branch = "dev" }
 
 anyhow = "1"
 arc-swap = "1.9"
 clap = { version = "4.6", features = ["derive", "env"] }
+futures-util = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "http2", "system-proxy"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "fs", "io-util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2.5"
 
 [profile.release]
 lto = "thin"

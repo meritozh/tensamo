@@ -4,6 +4,7 @@ import { expect, open, test } from "nsh/test";
 // live ~/.config/magpie/providers.json is never modified by unit tests.
 const TEST_STORAGE = {
   "tensamo.settings.v1": JSON.stringify({
+    simulated: true,
     magpieAutoSync: false,
     lazyLoad: false,
     autoUnload: true,
@@ -47,6 +48,22 @@ test("navigates to Settings and Logs screens, switches engines, and shows TTL co
   expect(app.shows("text:空闲自动卸载（Auto-Unload）")).toBe(true);
   expect(app.shows("id:ttl-seconds-input")).toBe(true);
 
+  // Toggling Auto-Unload switch hides and restores TTL controls cleanly
+  await app.press("id:auto-unload-switch");
+  await app.waitUntil(() => !app.shows("id:ttl-seconds-input"));
+  await app.press("id:auto-unload-switch");
+  await app.waitFor("id:ttl-seconds-input");
+
+  // Model download source selector defaults to ModelScope and supports switching
+  expect(app.shows("text:模型下载源与镜像")).toBe(true);
+  expect(app.shows("text:modelscope.cn")).toBe(true);
+  await app.press("id:source-huggingface");
+  await app.waitFor("text:huggingface.co");
+  await app.press("id:source-custom");
+  await app.waitFor("id:custom-mirror-input");
+  await app.press("id:source-modelscope");
+  await app.waitFor("text:modelscope.cn");
+
   await app.press("id:pick-engine-tensa");
   await app.waitFor("text:Lightning MTP 投机解码");
 
@@ -70,6 +87,7 @@ test("auto-loads model on first request and auto-unloads when idle TTL expires",
     network: "live",
     storage: {
       "tensamo.settings.v1": JSON.stringify({
+        simulated: true,
         magpieAutoSync: false,
         lazyLoad: true,
         autoUnload: true,

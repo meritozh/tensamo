@@ -1,13 +1,15 @@
 //! Tensamo's tensa engine host.
 //!
-//! It links tensa (github.com/tyrchen/tensa) as a library, with no `tensa` CLI involved, and serves
-//! one Qwen4 checkpoint through tensa's own OpenAI- and Anthropic-compatible router. Tensamo starts
-//! it as a child process. That keeps an engine crash away from the menu-bar app and lets the engine
-//! run as an optimized build even while the app runs as a debug build.
+//! It links tensa (github.com/meritozh/tensa, branch `dev`) as a library, with no `tensa` CLI
+//! involved, and serves one Qwen4 checkpoint through tensa's own OpenAI- and Anthropic-compatible
+//! router. Tensamo starts it as a child process. That keeps an engine crash away from the menu-bar
+//! app and lets the engine run as an optimized build even while the app runs as a debug build.
 //!
 //! Protocol with Tensamo: every line on stdout is one JSON event
-//! (`{"event":"listening"|"loading"|"ready"|"error"|"stopped", ...}`); logs go to stderr.
+//! (`{"event":"downloading"|"listening"|"loading"|"ready"|"error"|"stopped", ...}`); logs go to stderr.
 #![forbid(unsafe_code)]
+
+mod hub;
 
 use std::{
     io::Write,
@@ -48,12 +50,18 @@ struct ServeArgs {
     /// Address to bind; port 0 picks a free one (reported in the `listening` event).
     #[arg(long, default_value = "127.0.0.1:0")]
     bind: SocketAddr,
-    /// Local Qwen4 MLX checkpoint directory (a Hugging Face snapshot directory).
+    /// Local Qwen4 MLX checkpoint directory (optional; auto-resolved/downloaded via HF_ENDPOINT when omitted).
     #[arg(long)]
-    model_dir: PathBuf,
-    /// Model id the API reports and accepts.
-    #[arg(long, default_value = "qwen4-35b-a3b")]
+    model_dir: Option<PathBuf>,
+    /// Model id the API reports and accepts (also used as Hub repo ID when `--model-dir` is omitted).
+    #[arg(long, default_value = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp")]
     model_id: String,
+    /// Optional Hugging Face Hub endpoint URL (defaults to `HF_ENDPOINT` or `https://huggingface.co`).
+    #[arg(long, env = "HF_ENDPOINT")]
+    hf_endpoint: Option<String>,
+    /// Offline mode: fail instead of contacting the remote hub if weights are missing.
+    #[arg(long)]
+    offline: bool,
     /// GPU memory budget in GiB (default: tensa's, 78% of the recommended working set).
     #[arg(long)]
     memory_budget_gib: Option<u64>,
@@ -159,13 +167,29 @@ fn hardware() -> Result<()> {
 }
 
 async fn serve(args: ServeArgs) -> Result<()> {
-    let model_dir = args.model_dir.clone();
-    let tokenizer = model_dir.join("tokenizer.json");
-    if !tokenizer.is_file() {
-        anyhow::bail!("{} has no tokenizer.json", model_dir.display());
-    }
-    let template = model_dir.join("chat_template.jinja");
-    let template = template.is_file().then_some(template);
+    let mut hub_cfg = hub::HubConfig::from_env(args.hf_endpoint.clone(), args.offline);
+    let model_id_for_progress = args.model_id.clone();
+    hub_cfg.progress = Some(Arc::new(move |p| {
+        emit(
+            "downloading",
+            json!({
+                "model": model_id_for_progress,
+                "repo": p.repo_id,
+                "file": p.file,
+                "fileIndex": p.file_index,
+                "totalFiles": p.total_files,
+                "downloadedBytes": p.batch_bytes,
+                "totalBytes": p.batch_total_bytes,
+            }),
+        );
+    }));
+
+    let resolved = hub::resolve_or_download(args.model_dir.as_deref(), &args.model_id, &hub_cfg)
+        .await
+        .with_context(|| format!("cannot resolve model `{}`", args.model_id))?;
+    let model_dir = resolved.model_dir;
+    let tokenizer = resolved.tokenizer_path;
+    let template = resolved.chat_template_path;
 
     let backend = Arc::new(tensa::DefaultBackend::open().context("no usable GPU")?);
     let driver = Arc::new(BackendMemoryDriver::new(Arc::clone(&backend)));

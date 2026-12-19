@@ -12,7 +12,17 @@ export interface SwitchProps {
 
 export function Switch(props: SwitchProps) {
   return (
-    <View class="flex-row items-center justify-between gap-3">
+    <BaseSwitch
+      checked={props.checked}
+      disabled={props.disabled}
+      testID={props.testID}
+      hitSlop={6}
+      accessibilityLabel={props.label ?? "Toggle"}
+      onChange={({ checked }) => props.onChange(checked)}
+      class="w-full flex-row-reverse items-center justify-between gap-3"
+      trackClass="h-5 w-9 shrink-0 justify-center rounded-full bg-input p-0.5 transition-colors duration-200 checked:bg-primary disabled:opacity-45"
+      thumbClass="size-4 rounded-full bg-white shadow-sm transition duration-200 origin-left active:scale-x-125 checked:translate-x-4 checked:bg-primary-foreground checked:origin-right"
+    >
       <If when={props.label}>
         <View class="flex-1 gap-0.5">
           <Text class="text-[12px] font-medium text-foreground">{props.label}</Text>
@@ -21,15 +31,6 @@ export function Switch(props: SwitchProps) {
           </If>
         </View>
       </If>
-      <BaseSwitch
-        checked={props.checked}
-        disabled={props.disabled}
-        testID={props.testID}
-        accessibilityLabel={props.label ?? "Toggle"}
-        onChange={({ checked }) => props.onChange(checked)}
-        trackClass="h-5 w-9 rounded-full bg-input p-0.5 checked:bg-primary disabled:opacity-45"
-        thumbClass="size-4 rounded-full bg-card"
-      />
-    </View>
+    </BaseSwitch>
   );
 }

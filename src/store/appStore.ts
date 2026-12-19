@@ -37,6 +37,7 @@ import {
 
 export type ScreenId = "main" | "settings" | "logs";
 export type ThemeSetting = "system" | "light" | "dark";
+export type DownloadSource = "modelscope" | "huggingface" | "custom";
 export type DerivedPhase =
   | "stopped"
   | "loading"
@@ -160,7 +161,9 @@ const tuningSig = signal<TuningConfig>(
 const lazyLoadSig = signal<boolean>(true);
 const autoUnloadSig = signal<boolean>(true);
 const ttlSecondsSig = signal<number>(600);
-const offlineSig = signal<boolean>(true);
+const offlineSig = signal<boolean>(false);
+const downloadSourceSig = signal<DownloadSource>("modelscope");
+const customMirrorUrlSig = signal<string>("https://hf-mirror.com");
 const themeSig = signal<ThemeSetting>("system");
 const launchAtLoginSig = signal<boolean>(false);
 const settingsDirtySig = signal<boolean>(false);
@@ -227,6 +230,8 @@ export const effectiveTtlSeconds = computed<number>(() =>
   autoUnloadSig() ? Math.max(1, ttlSecondsSig()) : 0,
 );
 export const offlineMode = () => offlineSig();
+export const downloadSource = () => downloadSourceSig();
+export const customMirrorUrl = () => customMirrorUrlSig();
 export const themeSetting = () => themeSig();
 export const launchAtLogin = () => launchAtLoginSig();
 export const settingsDirty = () => settingsDirtySig();
@@ -363,6 +368,8 @@ export function refreshHardwareAndModels() {
 }
 
 async function loadPersistedState() {
+  let hasSavedSimulated = false;
+  let hasSavedEngine = false;
   try {
     const raw = await Storage.getItem(STORAGE_KEY);
     if (raw) {
@@ -378,11 +385,19 @@ async function loadPersistedState() {
         ttlSeconds: number;
         idleMinutes: number;
         offline: boolean;
+        downloadSource: DownloadSource;
+        customMirrorUrl: string;
         theme: ThemeSetting;
         locale: LocaleSetting;
       }>;
-      if (saved.engine === "tensa" || saved.engine === "splash") engineSig.set(saved.engine);
-      if (typeof saved.simulated === "boolean") simulatedSig.set(saved.simulated);
+      if (saved.engine === "tensa" || saved.engine === "splash") {
+        engineSig.set(saved.engine);
+        hasSavedEngine = true;
+      }
+      if (typeof saved.simulated === "boolean") {
+        simulatedSig.set(saved.simulated);
+        hasSavedSimulated = true;
+      }
       if (typeof saved.magpieAutoSync === "boolean") {
         magpieAutoSyncSig.set(saved.magpieAutoSync);
       }
@@ -404,6 +419,16 @@ async function loadPersistedState() {
         }
       }
       if (typeof saved.offline === "boolean") offlineSig.set(saved.offline);
+      if (
+        saved.downloadSource === "modelscope" ||
+        saved.downloadSource === "huggingface" ||
+        saved.downloadSource === "custom"
+      ) {
+        downloadSourceSig.set(saved.downloadSource);
+      }
+      if (typeof saved.customMirrorUrl === "string" && saved.customMirrorUrl.trim()) {
+        customMirrorUrlSig.set(saved.customMirrorUrl.trim());
+      }
       if (saved.theme) {
         themeSig.set(saved.theme);
         setColorScheme(saved.theme);
@@ -411,6 +436,20 @@ async function loadPersistedState() {
       if (saved.locale) setLocaleSetting(saved.locale);
     }
   } catch {}
+
+  // Prefer real native engines automatically when present on disk unless the user explicitly
+  // saved Simulated Mode in settings.
+  const avail = availabilitySig();
+  if (!hasSavedSimulated && (avail.splashReady || avail.tensaReady)) {
+    simulatedSig.set(false);
+    if (!hasSavedEngine) {
+      if (engineSig() === "splash" && !avail.splashReady && avail.tensaReady) {
+        engineSig.set("tensa");
+      } else if (engineSig() === "tensa" && !avail.tensaReady && avail.splashReady) {
+        engineSig.set("splash");
+      }
+    }
+  }
 
   try {
     const rawBench = await Storage.getItem(BENCH_KEY);
@@ -435,6 +474,8 @@ function persistSettings() {
     autoUnload: autoUnloadSig(),
     ttlSeconds: ttlSecondsSig(),
     offline: offlineSig(),
+    downloadSource: downloadSourceSig(),
+    customMirrorUrl: customMirrorUrlSig(),
     theme: themeSig(),
     locale: localeSetting(),
   };
@@ -563,6 +604,18 @@ export function setOfflineMode(val: boolean) {
   persistSettings();
 }
 
+export function setDownloadSource(next: DownloadSource) {
+  downloadSourceSig.set(next);
+  if (isServerRunning()) settingsDirtySig.set(true);
+  persistSettings();
+}
+
+export function setCustomMirrorUrl(url: string) {
+  customMirrorUrlSig.set(url);
+  if (isServerRunning()) settingsDirtySig.set(true);
+  persistSettings();
+}
+
 export function setTheme(next: ThemeSetting) {
   themeSig.set(next);
   setColorScheme(next);
@@ -627,7 +680,7 @@ export async function assignMagpieAgent(agent: "claude" | "codex" | "opencode" |
       showNotice(t("agentNeedServer", { agent }));
       return;
     }
-    await waitUntilReady(6000);
+    await waitUntilReady(simulatedSig() ? 6000 : 120_000);
     // Ensure provider is synced before assigning agent in Magpie
     if (magpieAutoSyncSig() && !supervisorSig().magpieSynced) {
       try {
@@ -664,6 +717,8 @@ export function startServer(overrideTuning?: TuningConfig, syncOverride?: boolea
       lazyLoad: lazyLoadSig(),
       noVision: tuning.noVision,
       offline: offlineSig(),
+      downloadSource: downloadSourceSig(),
+      customMirrorUrl: customMirrorUrlSig(),
       maxConcurrency: tuning.maxConcurrency,
       memoryBudgetGib: tuning.memoryBudgetGib,
 
@@ -795,7 +850,7 @@ export async function sendTestPrompt() {
   if (!isServerRunning()) {
     const ok = startServer();
     if (!ok) return;
-    await waitUntilReady(5000);
+    await waitUntilReady(simulatedSig() ? 5000 : 120_000);
   }
   try {
     const res = await fetch(`${internalBaseUrl()}/v1/chat/completions`, {
@@ -842,7 +897,7 @@ export async function runMeasureBenchmark() {
       const ok = startServer(tuning);
       if (!ok) throw new Error("Failed to start engine");
     }
-    await waitUntilReady(8000);
+    await waitUntilReady(simulatedSig() ? 8000 : 180_000);
 
     const token = Engines.internalToken() || null;
     const res = await runHttpBenchmark(
@@ -917,7 +972,7 @@ export async function runAutoTuneSweep() {
       await delay(140);
       const ok = startServer(cand.tuning, false);
       if (!ok) continue;
-      await waitUntilReady(8000);
+      await waitUntilReady(simulatedSig() ? 8000 : 180_000);
 
       const token = Engines.internalToken() || null;
       const res = await runHttpBenchmark(

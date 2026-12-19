@@ -13,7 +13,7 @@ if ! xcrun -f metal >/dev/null 2>&1 || ! xcodebuild -showComponent MetalToolchai
   exit 1
 fi
 
-echo "==> Building tensamo-tensa-host (links tyrchen/tensa directly as a Rust library)..."
+echo "==> Building tensamo-tensa-host (links meritozh/tensa dev branch directly as a Rust library)..."
 cargo build --release --manifest-path "$ROOT/engines/tensa-host/Cargo.toml"
 
 BIN="$ROOT/engines/tensa-host/target/release/tensamo-tensa-host"

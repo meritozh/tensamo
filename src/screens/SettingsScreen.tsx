@@ -16,6 +16,8 @@ import {
   activeEngine,
   activeTuning,
   autoUnloadEnabled,
+  customMirrorUrl,
+  downloadSource,
   engineAvailability,
   isServerRunning,
   launchAtLogin,
@@ -31,6 +33,8 @@ import {
   selectedModel,
   setAppLocale,
   setAutoUnloadEnabled,
+  setCustomMirrorUrl,
+  setDownloadSource,
   setLazyLoadEnabled,
   setMagpieAutoSync,
   setOfflineMode,
@@ -44,6 +48,7 @@ import {
   toggleLaunchAtLogin,
   ttlSeconds,
   updateTuning,
+  type DownloadSource,
   type ThemeSetting,
 } from "../store/appStore";
 import { formatBytes, formatTtl, localeSetting, t, type LocaleSetting } from "../i18n";
@@ -111,6 +116,30 @@ export function SettingsScreen() {
     { value: "light", label: t("setThemeLight") },
     { value: "dark", label: t("setThemeDark") },
   ];
+
+  const downloadSourceOptions = (): {
+    value: DownloadSource;
+    label: string;
+    testID: string;
+  }[] => [
+    { value: "modelscope", label: t("sourceModelScope"), testID: "source-modelscope" },
+    { value: "huggingface", label: t("sourceHuggingFace"), testID: "source-huggingface" },
+    { value: "custom", label: t("sourceCustom"), testID: "source-custom" },
+  ];
+
+  const downloadSourceDesc = () => {
+    const src = downloadSource();
+    if (src === "huggingface") return t("sourceHuggingFaceDesc");
+    if (src === "custom") return t("sourceCustomDesc");
+    return t("sourceModelScopeDesc");
+  };
+
+  const activeSourceHost = () => {
+    const src = downloadSource();
+    if (src === "huggingface") return "huggingface.co";
+    if (src === "custom") return customMirrorUrl().trim() || "hf-mirror.com";
+    return "modelscope.cn";
+  };
 
   return (
     <View class="flex-1 bg-background">
@@ -495,12 +524,50 @@ export function SettingsScreen() {
               </View>
             </If>
           </View>
+        </Card>
 
-          <Switch
-            checked={offlineMode()}
-            label={t("setOffline")}
-            onChange={(c) => setOfflineMode(c)}
-          />
+        {/* Model Download & Mirror */}
+        <Card
+          title={t("setDownloadGroup")}
+          right={
+            <Badge
+              label={activeSourceHost()}
+              tone={downloadSource() === "modelscope" ? "success" : "info"}
+            />
+          }
+        >
+          <View class="gap-1.5">
+            <Text class="text-[11.5px] text-foreground">{t("setDownloadSource")}</Text>
+            <SegmentedControl
+              value={downloadSource()}
+              options={downloadSourceOptions()}
+              onChange={(src) => setDownloadSource(src)}
+            />
+            <Text class="text-[10.5px] text-muted-foreground">{downloadSourceDesc()}</Text>
+          </View>
+
+          <If when={downloadSource() === "custom"}>
+            <View class="gap-1">
+              <Text class="text-[11px] text-foreground">{t("setCustomMirrorUrl")}</Text>
+              <Input
+                testID="custom-mirror-input"
+                value={customMirrorUrl()}
+                placeholder="https://hf-mirror.com"
+                monospace
+                accessibilityLabel={t("setCustomMirrorUrl")}
+                onChange={(v) => setCustomMirrorUrl(v)}
+              />
+            </View>
+          </If>
+
+          <View class="pt-1 border-t border-border">
+            <Switch
+              testID="offline-mode-switch"
+              checked={offlineMode()}
+              label={t("setOffline")}
+              onChange={(c) => setOfflineMode(c)}
+            />
+          </View>
         </Card>
 
         {/* General */}
