@@ -217,7 +217,13 @@ async fn serve(args: ServeArgs) -> Result<()> {
 
     let family = detect_model_family(&model_dir)?;
     match family.as_str() {
-        "gemma4" => register_gemma4(&models, &mut state, &args, &model_dir)?,
+        "gemma4" => register_gemma4(
+            Arc::clone(&backend),
+            &models,
+            &mut state,
+            &args,
+            &model_dir,
+        )?,
         _ => {
             let config = qwen4_config(&args, &model_dir, &tokenizer, template, addr)?;
             register_qwen4(Arc::clone(&backend), &models, &mut state, config, &args, &model_dir, &tokenizer)?;
@@ -332,21 +338,22 @@ fn detect_model_family(model_dir: &Path) -> Result<String> {
 
 /// Registers a Gemma4 MLX chat model with tensa's shared runtime lifecycle manager.
 fn register_gemma4(
+    backend: Arc<tensa::DefaultBackend>,
     models: &tensa_runtime::ModelManager,
     state: &mut TensaServerState,
     args: &ServeArgs,
     model_dir: &Path,
 ) -> Result<()> {
-    let python = std::env::var_os("TENSAMO_GEMMA_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("python3"));
     let config = tensa_server::gemma4::Config {
         model_id: args.model_id.clone(),
         model_dir: model_dir.to_path_buf(),
-        python,
         max_body_bytes: 128 * 1024 * 1024,
     };
-    state.gemma_chat = Some(tensa_server::gemma4::AppState::register(models.clone(), config));
+    state.gemma_chat = Some(tensa_server::gemma4::AppState::register(
+        models.clone(),
+        config,
+        backend,
+    ));
     Ok(())
 }
 
