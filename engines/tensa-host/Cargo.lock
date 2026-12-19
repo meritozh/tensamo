@@ -1895,7 +1895,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-backend"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 dependencies = [
  "half",
  "safetensors",
@@ -1912,7 +1912,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-core"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 dependencies = [
  "config",
  "secrecy",
@@ -1926,7 +1926,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-engine"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 dependencies = [
  "blake3",
  "half",
@@ -1943,7 +1943,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-tokenizer"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 dependencies = [
  "llguidance",
  "minijinja",
@@ -2703,7 +2703,7 @@ dependencies = [
 [[package]]
 name = "tensa"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 dependencies = [
  "tensa-core",
  "tensa-metal",
@@ -2713,7 +2713,7 @@ dependencies = [
 [[package]]
 name = "tensa-core"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 dependencies = [
  "half",
  "safetensors",
@@ -2726,7 +2726,7 @@ dependencies = [
 [[package]]
 name = "tensa-cuda"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 dependencies = [
  "cudarc",
  "tensa-core",
@@ -2736,7 +2736,7 @@ dependencies = [
 [[package]]
 name = "tensa-metal"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 dependencies = [
  "dispatch2",
  "objc2",
@@ -2749,12 +2749,12 @@ dependencies = [
 [[package]]
 name = "tensa-metal-build"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 
 [[package]]
 name = "tensa-ops"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 dependencies = [
  "tensa-core",
  "tensa-metal",
@@ -2764,7 +2764,7 @@ dependencies = [
 [[package]]
 name = "tensa-runtime"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 dependencies = [
  "rusqlite",
  "serde",
@@ -2779,7 +2779,7 @@ dependencies = [
 [[package]]
 name = "tensa-server"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#fa14c6c0b0072598abf5fe5be5159ff447d66503"
+source = "git+https://github.com/meritozh/tensa?branch=dev#4d92e2a"
 dependencies = [
  "anyhow",
  "arc-swap",

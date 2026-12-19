@@ -1,9 +1,10 @@
 //! Tensamo's tensa engine host.
 //!
 //! It links tensa (github.com/meritozh/tensa, branch `dev`) as a library, with no `tensa` CLI
-//! involved, and serves one Qwen4 checkpoint through tensa's own OpenAI- and Anthropic-compatible
-//! router. Tensamo starts it as a child process. That keeps an engine crash away from the menu-bar
-//! app and lets the engine run as an optimized build even while the app runs as a debug build.
+//! involved, and serves one Qwen4 or Gemma 4 checkpoint through tensa's own OpenAI- and
+//! Anthropic-compatible router. Tensamo starts it as a child process. That keeps an engine crash
+//! away from the menu-bar app and lets the engine run as an optimized build even while the app runs
+//! as a debug build.
 //!
 //! Protocol with Tensamo: every line on stdout is one JSON event
 //! (`{"event":"downloading"|"listening"|"loading"|"ready"|"error"|"stopped", ...}`); logs go to stderr.
@@ -41,7 +42,7 @@ struct Cli {
 enum Command {
     /// Prints this Mac's GPU as tensa sees it, as one JSON object.
     Hardware,
-    /// Serves one Qwen4 checkpoint.
+    /// Serves one Qwen4 or Gemma 4 checkpoint.
     Serve(Box<ServeArgs>),
 }
 
@@ -50,7 +51,7 @@ struct ServeArgs {
     /// Address to bind; port 0 picks a free one (reported in the `listening` event).
     #[arg(long, default_value = "127.0.0.1:0")]
     bind: SocketAddr,
-    /// Local Qwen4 MLX checkpoint directory (optional; auto-resolved/downloaded via HF_ENDPOINT when omitted).
+    /// Local Qwen4 or Gemma 4 MLX checkpoint directory (optional; auto-resolved/downloaded via HF_ENDPOINT when omitted).
     #[arg(long)]
     model_dir: Option<PathBuf>,
     /// Model id the API reports and accepts (also used as Hub repo ID when `--model-dir` is omitted).
@@ -74,7 +75,7 @@ struct ServeArgs {
     /// Directory for tensa's conversation and artifact stores.
     #[arg(long)]
     data_dir: PathBuf,
-    /// Lightning MTP speculative decoding (`on` or `off`; default: tensa's).
+    /// Lightning MTP speculative decoding (`on` or `off`; only used by Qwen4).
     #[arg(long)]
     mtp: Option<OnOff>,
     /// MTP draft depth K per verify pass.
@@ -214,8 +215,14 @@ async fn serve(args: ServeArgs) -> Result<()> {
         .with_context(|| format!("cannot bind {}", args.bind))?;
     let addr = listener.local_addr()?;
 
-    let config = qwen4_config(&args, &model_dir, &tokenizer, template, addr)?;
-    register_qwen4(Arc::clone(&backend), &models, &mut state, config, &args, &model_dir, &tokenizer)?;
+    let family = detect_model_family(&model_dir)?;
+    match family.as_str() {
+        "gemma4" => register_gemma4(&models, &mut state, &args, &model_dir)?,
+        _ => {
+            let config = qwen4_config(&args, &model_dir, &tokenizer, template, addr)?;
+            register_qwen4(Arc::clone(&backend), &models, &mut state, config, &args, &model_dir, &tokenizer)?;
+        }
+    }
 
     let shutdown = state.shutdown_signal();
     if let Some(pid) = args.parent_pid {
@@ -301,6 +308,46 @@ fn qwen4_config(
         }
     }
     Ok(cfg)
+}
+
+/// Detects the text model family from the local Hugging Face config.
+fn detect_model_family(model_dir: &Path) -> Result<String> {
+    let raw = std::fs::read_to_string(model_dir.join("config.json"))
+        .with_context(|| format!("cannot read {}", model_dir.join("config.json").display()))?;
+    let cfg: Value = serde_json::from_str(&raw).context("invalid model config.json")?;
+    let model_type = cfg
+        .get("model_type")
+        .and_then(Value::as_str)
+        .or_else(|| cfg.get("text_config").and_then(|v| v.get("model_type")).and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if model_type.contains("gemma4") {
+        Ok("gemma4".to_owned())
+    } else if model_type.contains("qwen4") {
+        Ok("qwen4".to_owned())
+    } else {
+        anyhow::bail!("unsupported model architecture `{model_type}` in {}", model_dir.display())
+    }
+}
+
+/// Registers a Gemma4 MLX chat model with tensa's shared runtime lifecycle manager.
+fn register_gemma4(
+    models: &tensa_runtime::ModelManager,
+    state: &mut TensaServerState,
+    args: &ServeArgs,
+    model_dir: &Path,
+) -> Result<()> {
+    let python = std::env::var_os("TENSAMO_GEMMA_PYTHON")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("python3"));
+    let config = tensa_server::gemma4::Config {
+        model_id: args.model_id.clone(),
+        model_dir: model_dir.to_path_buf(),
+        python,
+        max_body_bytes: 128 * 1024 * 1024,
+    };
+    state.gemma_chat = Some(tensa_server::gemma4::AppState::register(models.clone(), config));
+    Ok(())
 }
 
 /// Registers the Qwen4 chat capability, as tensa's own `tensa serve` does.

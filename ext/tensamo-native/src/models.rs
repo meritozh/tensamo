@@ -365,8 +365,14 @@ fn classify_engines(arch: &str, format: &str, repo: &str) -> (Vec<String>, Strin
     let r = repo.to_ascii_lowercase();
     let mut engines = Vec::new();
 
-    // Tensa supports Qwen4 MLX checkpoints (and Strands Decider Gemma4 classification, not chat LLM).
-    let tensa_ok = (a.contains("qwen4") || r.contains("qwen4")) && format == "mlx";
+    // Tensa's Metal host accepts MLX affine checkpoints for both Qwen4 and Gemma4 text models.
+    // The model family is read from config.json first, with the repository name as a fallback.
+    let is_tensa_family = a.contains("qwen4")
+        || a.contains("gemma4")
+        || r.contains("qwen4")
+        || r.contains("gemma-4")
+        || r.contains("gemma4");
+    let tensa_ok = is_tensa_family && format == "mlx";
     // Splash supports Qwen3.5/3.6/3.8/4, Flint, Inkling2 in GGUF or MLX.
     let splash_ok = a.contains("qwen3_5")
         || a.contains("qwen35")
@@ -390,10 +396,10 @@ fn classify_engines(arch: &str, format: &str, repo: &str) -> (Vec<String>, Strin
 
     let note = if !tensa_ok && !splash_ok {
         format!(
-            "Architecture '{arch}' is not natively supported by Tensa Qwen4 or Splash yet — runnable in Simulated Mode for UI & benchmark testing."
+            "Architecture '{arch}' is not natively supported by Tensa or Splash yet — runnable in Simulated Mode for UI & benchmark testing."
         )
     } else if !tensa_ok {
-        "Supported natively by Splash (Tensa LLM host targets Qwen4 MLX checkpoints).".to_owned()
+        "Supported natively by Splash (Tensa requires an MLX checkpoint for this architecture).".to_owned()
     } else {
         String::new()
     };

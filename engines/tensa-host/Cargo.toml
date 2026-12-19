@@ -18,7 +18,7 @@ path = "src/main.rs"
 tensa = { git = "https://github.com/meritozh/tensa", branch = "dev" }
 tensa-core = { git = "https://github.com/meritozh/tensa", branch = "dev" }
 tensa-runtime = { git = "https://github.com/meritozh/tensa", branch = "dev" }
-tensa-server = { git = "https://github.com/meritozh/tensa", branch = "dev", default-features = false, features = ["qwen4"] }
+tensa-server = { git = "https://github.com/meritozh/tensa", branch = "dev", default-features = false, features = ["qwen4", "gemma4"] }
 qwen4-rs-core = { git = "https://github.com/meritozh/tensa", branch = "dev" }
 qwen4-rs-tokenizer = { git = "https://github.com/meritozh/tensa", branch = "dev" }
 
