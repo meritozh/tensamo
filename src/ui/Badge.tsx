@@ -35,7 +35,7 @@ export interface BadgeProps {
 export function Badge(props: BadgeProps) {
   const tone = () => props.tone ?? "neutral";
   return (
-    <View class={`flex-row items-center gap-1.5 rounded-full px-2 py-0.5 ${BG[tone()]}`}>
+    <View class={`shrink-0 flex-row items-center gap-1.5 rounded-full px-2 py-0.5 ${BG[tone()]}`}>
       <If when={props.dot}>
         <View class={`size-1.5 rounded-full ${DOT[tone()]}`} />
       </If>

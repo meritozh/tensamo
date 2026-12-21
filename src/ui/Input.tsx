@@ -25,7 +25,7 @@ export function Input(props: InputProps) {
       accessibilityLabel={props.accessibilityLabel ?? props.placeholder}
       onChange={({ value }) => props.onChange?.(value)}
       onSubmit={({ text }) => props.onSubmit?.(text)}
-      class="h-7 rounded-(--radius-control) border border-border bg-card px-2.5 text-[12px] text-foreground"
+      class="h-7 w-full rounded-(--radius-control) border border-border bg-card px-2.5 text-[12px] text-foreground"
       classList={{ "font-mono": Boolean(props.monospace) }}
     />
   );

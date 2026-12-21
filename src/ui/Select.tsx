@@ -48,11 +48,13 @@ export function Select(props: SelectProps) {
       itemClass="rounded-md px-2.5 py-1.5 text-xs text-popover-foreground hover:bg-secondary selected:bg-secondary selected:font-semibold"
       groupClass="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold text-muted-foreground"
       trigger={
-        <View class="h-7 flex-row items-center justify-between gap-2 rounded-(--radius-control) border border-border bg-card px-2.5 hover:bg-secondary">
-          <Text class="flex-1 truncate text-[11.5px] font-medium text-foreground">
+        <View class="h-7 w-full flex-row items-center justify-between gap-2 rounded-(--radius-control) border border-border bg-card px-2.5 hover:bg-secondary">
+          <Text class="min-w-0 flex-1 truncate text-[11.5px] font-medium text-foreground">
             {currentLabel()}
           </Text>
-          <Icon name="chevron-down" size="xs" tone="muted" />
+          <View class="shrink-0">
+            <Icon name="chevron-down" size="xs" tone="muted" />
+          </View>
         </View>
       }
     />

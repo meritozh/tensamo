@@ -8,12 +8,14 @@ import {
   type EngineAvailability,
   type HardwareProfile,
   type LiveHardwareStatus,
+  type LocalModelInfo,
   type MagpieStatus,
   type SupervisorSnapshot,
 } from "tensamo-native";
 import {
   CURATED_MODELS,
   mergeLocalAndCatalog,
+  normalizeCustomModelId,
   type EngineId,
   type ModelDescriptor,
 } from "../engines/catalog";
@@ -151,7 +153,9 @@ const liveHwSig = signal<LiveHardwareStatus>({
 const availabilitySig = signal<EngineAvailability>(DEFAULT_AVAIL);
 const magpieSig = signal<MagpieStatus>(DEFAULT_MAGPIE);
 const magpieBusySig = signal<boolean>(false);
+const customModelIdsSig = signal<string[]>([]);
 const modelsSig = signal<ModelDescriptor[]>(CURATED_MODELS);
+let cachedLocalModels: LocalModelInfo[] = [];
 
 // User settings (zero external ports, zero LAN bind, zero Keychain secrets!)
 const engineSig = signal<EngineId>("splash");
@@ -366,7 +370,8 @@ export function refreshHardwareAndModels() {
   } catch {}
   try {
     const local = Models.scanLocal();
-    const merged = mergeLocalAndCatalog(local);
+    cachedLocalModels = local;
+    const merged = mergeLocalAndCatalog(local, customModelIdsSig());
     modelsSig.set(merged);
     if (!hasLoadedPersisted) {
       const preferredLocal = merged.find((m) => m.isLocal && m.supportedEngines.length > 0);
@@ -406,6 +411,7 @@ async function loadPersistedState() {
         simulated: boolean;
         magpieAutoSync: boolean;
         modelId: string;
+        customModels: string[];
         goal: WorkloadGoal;
         tuning: TuningConfig;
         lazyLoad: boolean;
@@ -428,6 +434,14 @@ async function loadPersistedState() {
       }
       if (typeof saved.magpieAutoSync === "boolean") {
         magpieAutoSyncSig.set(saved.magpieAutoSync);
+      }
+      if (Array.isArray(saved.customModels)) {
+        const cleaned = saved.customModels
+          .map((item) => (typeof item === "string" ? normalizeCustomModelId(item) : null))
+          .filter((item): item is string => Boolean(item));
+        const unique = Array.from(new Set(cleaned));
+        customModelIdsSig.set(unique);
+        modelsSig.set(mergeLocalAndCatalog(cachedLocalModels, unique));
       }
       if (saved.modelId && modelsSig().some((m) => m.id === saved.modelId)) {
         selectedModelIdSig.set(saved.modelId);
@@ -510,6 +524,7 @@ function persistSettings() {
     engine: engineSig(),
     magpieAutoSync: magpieAutoSyncSig(),
     modelId: selectedModelIdSig(),
+    customModels: customModelIdsSig(),
     goal: goalSig(),
     tuning: tuningSig(),
     lazyLoad: lazyLoadSig(),
@@ -558,6 +573,47 @@ export function selectModel(modelId: string) {
   if (isServerRunning()) {
     void restartServer();
   }
+}
+
+export function useCustomModel(rawInput: string, startImmediately = true): boolean {
+  const id = normalizeCustomModelId(rawInput);
+  if (!id) {
+    showNotice(t("noticeInvalidModelId"));
+    return false;
+  }
+
+  const cur = customModelIdsSig();
+  const nextCustom = cur.includes(id) ? cur : [id, ...cur];
+  customModelIdsSig.set(nextCustom);
+  modelsSig.set(mergeLocalAndCatalog(cachedLocalModels, nextCustom));
+  selectedModelIdSig.set(id);
+
+  const m = selectedModel();
+  const aligned = pickCompatibleEngine(m, engineSig());
+  if (aligned !== engineSig()) {
+    engineSig.set(aligned);
+  }
+  tuningSig.set(defaultTuningForHardware(hardwareSig(), engineSig(), m, goalSig()));
+
+  if (!m.isLocal && offlineSig()) {
+    offlineSig.set(false);
+  }
+  persistSettings();
+
+  const src = downloadSourceSig();
+  const sourceLabel =
+    src === "huggingface"
+      ? t("sourceHuggingFace")
+      : src === "custom"
+        ? customMirrorUrlSig().trim() || t("sourceCustom")
+        : t("sourceModelScope");
+  showNotice(t("noticeUseCustomModel", { id, source: sourceLabel }));
+
+  if (startImmediately) {
+    if (isServerRunning()) void restartServer();
+    else startServer();
+  }
+  return true;
 }
 
 export function setWorkloadGoal(goal: WorkloadGoal) {
@@ -686,19 +742,6 @@ export function syncMagpieNow() {
   }
 }
 
-export function openMagpieApp() {
-  try {
-    Magpie.openApp();
-    setTimeout(() => {
-      try {
-        magpieSig.set(Magpie.status());
-      } catch {}
-    }, 800);
-  } catch (e) {
-    showNotice(String(e));
-  }
-}
-
 export async function installMagpiePlugin() {
   if (magpieBusySig()) return;
   magpieBusySig.set(true);
@@ -728,34 +771,6 @@ export async function uninstallMagpiePlugin() {
     showNotice(String(e));
   } finally {
     magpieBusySig.set(false);
-  }
-}
-
-export async function assignMagpieAgent(agent: "claude" | "codex" | "opencode" | "pi") {
-  const mp = magpieSig();
-  if (!mp.pluginInstalled || !mp.pluginConnected) {
-    showNotice(t("magpieNeedPlugin", { agent }));
-    return;
-  }
-  if (!isServerRunning()) {
-    const ok = startServer();
-    if (!ok) {
-      showNotice(t("agentNeedServer", { agent }));
-      return;
-    }
-    await waitUntilReady(120_000);
-    // Ensure runtime.json is synced before assigning agent in Magpie
-    if (magpieAutoSyncSig() && !supervisorSig().magpieSynced) {
-      try {
-        Magpie.syncNow();
-      } catch {}
-    }
-  }
-  try {
-    const slug = Magpie.assignAgent(agent, selectedModel().id);
-    showNotice(t("agentAssigned", { agent, slug }));
-  } catch (e) {
-    showNotice(String(e));
   }
 }
 

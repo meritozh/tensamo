@@ -1,4 +1,4 @@
-import { Scroll, Text, View, colorScheme } from "nsh";
+import { Scroll, Text, View, colorScheme, signal } from "nsh";
 import { Application } from "nsh/desktop";
 import { Button as BaseButton, Progress } from "nsh/base";
 import {
@@ -7,6 +7,7 @@ import {
   Card,
   Icon,
   IconButton,
+  Input,
   SegmentedBar,
   SegmentedControl,
   Select,
@@ -19,7 +20,6 @@ import {
   activeTuning,
   applyBestMeasuredConfig,
   applyRecommendedConfig,
-  assignMagpieAgent,
   benchmarkState,
   copyMagpieModelSlug,
   currentModelBenchmarks,
@@ -36,9 +36,7 @@ import {
   magpieModelSlug,
   magpieStatus,
   models,
-  noticeText,
   nowTick,
-  openMagpieApp,
   recommendation,
   runAutoTuneSweep,
   runMeasureBenchmark,
@@ -53,6 +51,7 @@ import {
   supervisor,
   syncMagpieNow,
   unloadWeights,
+  useCustomModel,
   workloadGoal,
 } from "../store/appStore";
 import type { EngineId } from "../engines/catalog";
@@ -69,6 +68,14 @@ export function MainPanel() {
   const bench = () => benchmarkState();
   const measured = () => currentModelBenchmarks();
   const mp = () => magpieStatus();
+  const customModelDraft = signal("");
+
+  const submitCustomModel = (raw?: string) => {
+    const value = raw ?? customModelDraft();
+    if (useCustomModel(value, true)) {
+      customModelDraft.set("");
+    }
+  };
 
   const phaseMeta = (): { label: string; tone: BadgeTone } => {
     switch (phase()) {
@@ -133,7 +140,7 @@ export function MainPanel() {
     models().map((md) => ({
       value: md.id,
       label: `${md.name} · ${md.variant}`,
-      group: md.isLocal ? t("localTag") : t("catalogTag"),
+      group: md.isLocal ? t("localTag") : md.isCustom ? t("customTag") : t("catalogTag"),
     }));
 
   const contextChipText = () => {
@@ -197,20 +204,24 @@ export function MainPanel() {
     if (p === "stopping") {
       return { label: t("phaseStopping"), variant: "secondary" as const, onPress: () => {} };
     }
-    return { label: t("btnStart"), variant: "primary" as const, onPress: () => startServer() };
+    return {
+      label: selectedModel().isLocal ? t("btnStart") : t("btnDownloadStart"),
+      variant: "primary" as const,
+      onPress: () => startServer(),
+    };
   };
 
   return (
     <View class="flex-1 bg-background">
       {/* Header */}
       <View class="flex-row items-center justify-between gap-2 px-3 pt-2.5 pb-2 border-b border-border bg-card">
-        <View class="flex-row items-center gap-2 flex-1">
-          <View class="size-7 items-center justify-center rounded-lg bg-primary">
+        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+          <View class="size-7 shrink-0 items-center justify-center rounded-lg bg-primary">
             <Icon name="spark" size="sm" tone="primary" />
           </View>
-          <View class="flex-1 gap-0.5">
+          <View class="min-w-0 flex-1 gap-0.5">
             <View class="flex-row items-center gap-1.5">
-              <Text class="text-[13.5px] font-semibold text-foreground">
+              <Text class="min-w-0 truncate text-[13.5px] font-semibold text-foreground">
                 {activeEngine() === "tensa" ? t("tensaName") : t("splashName")}
               </Text>
               <Badge label={t("nativeBadge")} tone="success" />
@@ -219,7 +230,7 @@ export function MainPanel() {
           </View>
         </View>
 
-        <View class="flex-row items-center gap-0.5">
+        <View class="shrink-0 flex-row items-center gap-0.5">
           <BaseButton
             testID="locale-toggle"
             accessibilityLabel="Toggle language"
@@ -265,20 +276,13 @@ export function MainPanel() {
       </View>
 
       <Scroll class="flex-1" contentClass="p-2.5 gap-2">
-        {/* Ephemeral notice */}
-        <If when={noticeText()}>
-          {(msg) => (
-            <View class="rounded-(--radius-control) bg-info-soft px-2.5 py-1.5 border border-info/30">
-              <Text class="text-[11px] font-medium text-info">{msg()}</Text>
-            </View>
-          )}
-        </If>
-
         {/* Hardware Strip */}
         <View class="flex-row items-center justify-between gap-2 rounded-(--radius-control) bg-card border border-border px-2.5 py-1.5">
-          <View class="flex-row items-center gap-1.5 flex-1">
-            <Icon name="cpu" size="xs" tone="muted" />
-            <Text class="truncate text-[11px] font-medium text-foreground tabular-nums">
+          <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+            <View class="shrink-0">
+              <Icon name="cpu" size="xs" tone="muted" />
+            </View>
+            <Text class="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground tabular-nums">
               {t("hwSummary", {
                 chip: hw().chipName,
                 gpu: hw().gpuCores,
@@ -293,7 +297,7 @@ export function MainPanel() {
         {/* Engine & Model Card (No raw external server port — exposes Magpie model slug only) */}
         <Card>
           <View class="flex-row items-center justify-between gap-2">
-            <View class="flex-1">
+            <View class="min-w-0 flex-1">
               <Select
                 testID="engine-select"
                 accessibilityLabel={t("setEngineGroup")}
@@ -305,7 +309,7 @@ export function MainPanel() {
             <Badge label={phaseMeta().label} tone={phaseMeta().tone} dot />
           </View>
 
-          <View class="gap-1">
+          <View class="gap-1.5">
             <Select
               testID="model-select"
               accessibilityLabel={t("secModel")}
@@ -313,12 +317,34 @@ export function MainPanel() {
               options={modelOptions()}
               onChange={(v) => selectModel(v)}
             />
+            <View class="flex-row items-center gap-1.5">
+              <View class="min-w-0 flex-1">
+                <Input
+                  testID="custom-model-input"
+                  value={customModelDraft()}
+                  placeholder={t("customModelPlaceholder")}
+                  monospace
+                  accessibilityLabel={t("customModelPlaceholder")}
+                  onChange={(v) => customModelDraft.set(v)}
+                  onSubmit={(text) => submitCustomModel(text)}
+                />
+              </View>
+              <View class="shrink-0">
+                <Button
+                  testID="custom-model-submit"
+                  label={t("btnUseModel")}
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => submitCustomModel()}
+                />
+              </View>
+            </View>
             <View class="flex-row items-center justify-between gap-2 px-0.5">
-              <Text class="truncate text-[10.5px] text-muted-foreground">
+              <Text class="min-w-0 flex-1 truncate text-[10.5px] text-muted-foreground">
                 {`${selectedModel().owner} · ${selectedModel().paramsLabel}`}
               </Text>
               <Text
-                class="text-[10.5px] font-medium tabular-nums"
+                class="shrink-0 text-[10.5px] font-medium tabular-nums"
                 classList={{
                   "text-success": memFitNote().tone === "success",
                   "text-warning": memFitNote().tone === "warning",
@@ -351,7 +377,7 @@ export function MainPanel() {
                 trackClass="h-1.5 overflow-hidden rounded-full bg-muted"
                 indicatorClass="h-full rounded-full bg-primary"
               />
-              <Text class="text-[10.5px] text-muted-foreground">{sup().loadStage}</Text>
+              <Text class="truncate text-[10.5px] text-muted-foreground">{sup().loadStage}</Text>
             </View>
           </If>
 
@@ -367,38 +393,44 @@ export function MainPanel() {
               testID="copy-magpie-slug"
               accessibilityLabel={t("btnCopy")}
               onPress={() => copyMagpieModelSlug()}
-              class="h-8 flex-1 flex-row items-center gap-1.5 rounded-(--radius-control) bg-secondary px-2.5 hover:bg-accent"
+              class="h-8 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-(--radius-control) bg-secondary px-2.5 hover:bg-accent"
             >
-              <Icon name="globe" size="xs" tone="muted" />
-              <Text class="flex-1 truncate text-[11px] font-mono text-foreground">
+              <View class="shrink-0">
+                <Icon name="globe" size="xs" tone="muted" />
+              </View>
+              <Text class="min-w-0 flex-1 truncate text-[11px] font-mono text-foreground">
                 {magpieModelSlug()}
               </Text>
-              <Icon name="copy" size="xs" tone="muted" />
+              <View class="shrink-0">
+                <Icon name="copy" size="xs" tone="muted" />
+              </View>
             </BaseButton>
 
             <BaseButton
               testID="context-chip"
               accessibilityLabel={t("contextLabel")}
               onPress={() => setScreen("settings")}
-              class="h-8 items-center justify-center rounded-(--radius-control) bg-secondary px-2 hover:bg-accent"
+              class="h-8 shrink-0 items-center justify-center rounded-(--radius-control) bg-secondary px-2 hover:bg-accent"
             >
               <Text class="text-[11px] font-medium text-foreground tabular-nums">
                 {contextChipText()}
               </Text>
             </BaseButton>
 
-            <Button
-              testID="main-action-btn"
-              label={mainAction().label}
-              variant={mainAction().variant}
-              size="md"
-              disabled={phase() === "stopping"}
-              onPress={mainAction().onPress}
-            />
+            <View class="shrink-0">
+              <Button
+                testID="main-action-btn"
+                label={mainAction().label}
+                variant={mainAction().variant}
+                size="md"
+                disabled={phase() === "stopping"}
+                onPress={mainAction().onPress}
+              />
+            </View>
           </View>
         </Card>
 
-        {/* Magpie Unified Gateway & Agent Routing Card */}
+        {/* Magpie Unified Gateway Status Card */}
         <Card
           title={t("secMagpie")}
           subtitle={magpieSubtext()}
@@ -413,91 +445,38 @@ export function MainPanel() {
             )}
           </If>
 
-          <View class="flex-row items-center gap-1.5">
-            <If when={mp().installed && (!mp().pluginInstalled || !mp().pluginConnected)}>
-              <Button
-                testID="install-magpie-plugin-btn"
-                label={magpieBusy() ? t("magpieInstallingPlugin") : t("magpieInstallPlugin")}
-                icon="zap"
-                variant="primary"
-                size="xs"
-                fullWidth
-                disabled={magpieBusy()}
-                onPress={() => void installMagpiePlugin()}
-              />
-            </If>
-            <If when={mp().installed && mp().pluginInstalled && mp().pluginConnected && !mp().running}>
-              <Button
-                testID="open-magpie-btn"
-                label={t("magpieOpen")}
-                variant="outline"
-                size="xs"
-                fullWidth
-                onPress={() => openMagpieApp()}
-              />
-            </If>
-            <If when={mp().pluginInstalled && mp().pluginConnected && mp().running && isServerRunning()}>
-              <Button
-                testID="sync-magpie-btn"
-                label={t("magpieSync")}
-                icon="refresh"
-                variant="outline"
-                size="xs"
-                onPress={() => syncMagpieNow()}
-              />
-            </If>
-            <If when={mp().installed && mp().pluginInstalled && mp().pluginConnected && mp().running}>
-              <Button
-                label={t("magpieOpen")}
-                variant="ghost"
-                size="xs"
-                onPress={() => openMagpieApp()}
-              />
-            </If>
-          </View>
+          <If when={mp().installed && (!mp().pluginInstalled || !mp().pluginConnected)}>
+            <Button
+              testID="install-magpie-plugin-btn"
+              label={magpieBusy() ? t("magpieInstallingPlugin") : t("magpieInstallPlugin")}
+              icon="zap"
+              variant="primary"
+              size="xs"
+              fullWidth
+              disabled={magpieBusy()}
+              onPress={() => void installMagpiePlugin()}
+            />
+          </If>
 
-          {/* One-click agent switching via Magpie */}
-          <View class="gap-1 pt-1 border-t border-border">
-            <Text class="text-[10.5px] font-medium text-muted-foreground">{t("secAgents")}</Text>
-            <View class="flex-row gap-1.5">
-              <BaseButton
-                testID="agent-claude"
-                accessibilityLabel="Claude"
-                onPress={() => void assignMagpieAgent("claude")}
-                class="flex-1 h-7 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
-              >
-                <Icon name="terminal" size="xs" tone="claude" />
-                <Text class="text-[11px] font-semibold text-claude">Claude</Text>
-              </BaseButton>
-              <BaseButton
-                testID="agent-codex"
-                accessibilityLabel="Codex"
-                onPress={() => void assignMagpieAgent("codex")}
-                class="flex-1 h-7 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
-              >
-                <Icon name="terminal" size="xs" tone="default" />
-                <Text class="text-[11px] font-medium text-foreground">Codex</Text>
-              </BaseButton>
-              <BaseButton
-                testID="agent-opencode"
-                accessibilityLabel="OpenCode"
-                onPress={() => void assignMagpieAgent("opencode")}
-                class="flex-1 h-7 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
-              >
-                <Icon name="terminal" size="xs" tone="default" />
-                <Text class="text-[11px] font-medium text-foreground">OpenCode</Text>
-              </BaseButton>
-              <BaseButton
-                testID="agent-pi"
-                accessibilityLabel="Pi"
-                onPress={() => void assignMagpieAgent("pi")}
-                class="flex-1 h-7 flex-row items-center justify-center gap-1 rounded-(--radius-control) border border-border bg-secondary hover:bg-accent"
-              >
-                <Icon name="terminal" size="xs" tone="default" />
-                <Text class="text-[11px] font-medium text-foreground">Pi</Text>
-              </BaseButton>
-            </View>
-          </View>
+          <If
+            when={
+              Boolean(sup().magpieError) &&
+              mp().pluginInstalled &&
+              mp().pluginConnected &&
+              mp().running &&
+              isServerRunning()
+            }
+          >
+            <Button
+              testID="sync-magpie-btn"
+              label={t("magpieSync")}
+              icon="refresh"
+              variant="outline"
+              size="xs"
+              fullWidth
+              onPress={() => syncMagpieNow()}
+            />
+          </If>
         </Card>
 
         {/* Performance Recommendation & Auto-Tune Card */}
@@ -522,7 +501,7 @@ export function MainPanel() {
 
           <View class="rounded-(--radius-control) bg-secondary/70 p-2 gap-1">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="truncate text-[11.5px] font-semibold text-foreground flex-1">
+              <Text class="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-foreground">
                 {t("recWinner", {
                   model: selectedModel().name,
                   chip: hw().chipName,
@@ -614,18 +593,18 @@ export function MainPanel() {
                     classList={{ "bg-success-soft/40 border-success/40": idx() === 0 }}
                   >
                     <View class="flex-row items-center justify-between gap-1.5">
-                      <Text class="truncate text-[11px] font-medium text-foreground flex-1">
+                      <Text class="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground">
                         {`${item().engine.toUpperCase()} · ${item().label}`}
                       </Text>
                       <If when={idx() === 0}>
                         <Badge label={t("benchWinnerTag")} tone="success" />
                       </If>
                     </View>
-                    <View class="flex-row items-center justify-between">
-                      <Text class="text-[11px] font-semibold text-success tabular-nums">
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="shrink-0 text-[11px] font-semibold text-success tabular-nums">
                         {`${item().decodeTps.toFixed(1)} tok/s`}
                       </Text>
-                      <Text class="text-[10.5px] text-muted-foreground tabular-nums">
+                      <Text class="min-w-0 flex-1 truncate text-right text-[10.5px] text-muted-foreground tabular-nums">
                         {`${t("colPrefill")} ${item().prefillTps} · ${t("colTtft")} ${item().ttftMs}ms · ${formatBytes(item().memoryBytes)}`}
                       </Text>
                     </View>
@@ -662,11 +641,11 @@ export function MainPanel() {
             <SegmentedBar ratio={m().released ? 0 : liveMemRatio()} tone={liveMemTone()} />
 
             <View class="flex-row items-center justify-between gap-2">
-              <View class="flex-row items-baseline gap-1.5 flex-1">
-                <Text class="text-[16px] font-semibold text-foreground tabular-nums">
+              <View class="min-w-0 flex-1 flex-row items-baseline gap-1.5">
+                <Text class="shrink-0 text-[16px] font-semibold text-foreground tabular-nums">
                   {m().released ? "0 GB" : formatBytes(m().memoryUsedBytes)}
                 </Text>
-                <Text class="truncate text-[11px] text-muted-foreground tabular-nums">
+                <Text class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground tabular-nums">
                   {m().restoring
                     ? t("memAutoLoading")
                     : m().released
@@ -679,17 +658,19 @@ export function MainPanel() {
                 </Text>
               </View>
 
-              <Button
-                testID="unload-load-btn"
-                label={m().released ? t("btnLoad") : t("btnUnload")}
-                variant="outline"
-                size="xs"
-                disabled={m().restoring}
-                onPress={() => {
-                  if (m().released) void loadWeights();
-                  else void unloadWeights();
-                }}
-              />
+              <View class="shrink-0">
+                <Button
+                  testID="unload-load-btn"
+                  label={m().released ? t("btnLoad") : t("btnUnload")}
+                  variant="outline"
+                  size="xs"
+                  disabled={m().restoring}
+                  onPress={() => {
+                    if (m().released) void loadWeights();
+                    else void unloadWeights();
+                  }}
+                />
+              </View>
             </View>
 
             <If when={m().diskLimitBytes > 0}>
@@ -735,7 +716,7 @@ export function MainPanel() {
               else={<Text class="text-[11px] text-muted-foreground">{t("speedEmpty")}</Text>}
             >
               <View class="flex-row items-end justify-between gap-2">
-                <View class="gap-0.5">
+                <View class="shrink-0 gap-0.5">
                   <Text class="text-[19px] font-semibold text-success tabular-nums">
                     {`${(m().liveDecodeTps || m().avgDecodeTps).toFixed(1)} tok/s`}
                   </Text>
@@ -745,7 +726,7 @@ export function MainPanel() {
                       : t("speedAvg")}
                   </Text>
                 </View>
-                <View class="items-end gap-0.5">
+                <View class="min-w-0 flex-1 items-end gap-0.5">
                   <If when={m().ttftMs > 0}>
                     <Text class="text-[10.5px] text-muted-foreground tabular-nums">
                       {t("speedFirstToken", { s: (m().ttftMs / 1000).toFixed(2) })}

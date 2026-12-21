@@ -27,7 +27,6 @@ import {
   magpieBusy,
   magpieStatus,
   offlineMode,
-  openMagpieApp,
   recommendation,
   refreshHardwareAndModels,
   restartServer,
@@ -246,8 +245,8 @@ export function SettingsScreen() {
           />
 
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11.5px] text-foreground">{t("contextLabel")}</Text>
-            <View class="w-32">
+            <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("contextLabel")}</Text>
+            <View class="w-32 shrink-0">
               <Select
                 testID="context-select"
                 value={String(tuning().maxContext)}
@@ -258,8 +257,8 @@ export function SettingsScreen() {
           </View>
 
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11.5px] text-foreground">{t("setMaxConc")}</Text>
-            <View class="w-24">
+            <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("setMaxConc")}</Text>
+            <View class="w-24 shrink-0">
               <Select
                 value={String(tuning().maxConcurrency)}
                 options={concurrencyOptions}
@@ -278,8 +277,8 @@ export function SettingsScreen() {
           <If when={activeEngine() === "tensa"}>
             <View class="gap-2 pt-2 border-t border-border">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[11.5px] text-foreground">{t("tensaProfile")}</Text>
-                <View class="w-32">
+                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaProfile")}</Text>
+                <View class="w-32 shrink-0">
                   <Select
                     value={tuning().tensaProfile}
                     options={[
@@ -305,8 +304,8 @@ export function SettingsScreen() {
 
               <If when={tuning().tensaMtp}>
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[11.5px] text-foreground">{t("tensaMtpDepth")}</Text>
-                  <View class="w-24">
+                  <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaMtpDepth")}</Text>
+                  <View class="w-24 shrink-0">
                     <Select
                       value={String(tuning().tensaMtpDepth)}
                       options={[
@@ -323,8 +322,8 @@ export function SettingsScreen() {
               </If>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[11.5px] text-foreground">{t("tensaDenseBits")}</Text>
-                <View class="w-36">
+                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaDenseBits")}</Text>
+                <View class="w-36 shrink-0">
                   <Select
                     value={tuning().tensaDenseBits}
                     options={[
@@ -351,8 +350,8 @@ export function SettingsScreen() {
           <If when={activeEngine() === "splash"}>
             <View class="gap-2 pt-2 border-t border-border">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[11.5px] text-foreground">{t("splashKvFmt")}</Text>
-                <View class="w-36">
+                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("splashKvFmt")}</Text>
+                <View class="w-36 shrink-0">
                   <Select
                     value={tuning().splashKvFormat}
                     options={[
@@ -368,8 +367,8 @@ export function SettingsScreen() {
               </View>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[11.5px] text-foreground">{t("splashStateFmt")}</Text>
-                <View class="w-36">
+                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("splashStateFmt")}</Text>
+                <View class="w-36 shrink-0">
                   <Select
                     value={tuning().splashStateFormat}
                     options={[
@@ -384,8 +383,8 @@ export function SettingsScreen() {
               </View>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[11.5px] text-foreground">{t("splashWeights")}</Text>
-                <View class="w-36">
+                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("splashWeights")}</Text>
+                <View class="w-36 shrink-0">
                   <Select
                     value={tuning().splashWeights}
                     options={[
@@ -400,8 +399,8 @@ export function SettingsScreen() {
               </View>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[11.5px] text-foreground">{t("splashPleMem")}</Text>
-                <View class="w-36">
+                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("splashPleMem")}</Text>
+                <View class="w-36 shrink-0">
                   <Select
                     value={tuning().splashPleMemory}
                     options={[
@@ -416,8 +415,8 @@ export function SettingsScreen() {
               </View>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[11.5px] text-foreground">{t("splashPleCache")}</Text>
-                <View class="w-36">
+                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("splashPleCache")}</Text>
+                <View class="w-36 shrink-0">
                   <Select
                     value={tuning().splashPleFileCache}
                     options={[
@@ -448,19 +447,7 @@ export function SettingsScreen() {
         </Card>
 
         {/* Magpie Gateway & Lifecycle (zero external ports, zero Keychain) */}
-        <Card
-          title={t("setMagpieGroup")}
-          right={
-            <If when={mp().installed}>
-              <Button
-                label={t("magpieOpen")}
-                variant="ghost"
-                size="xs"
-                onPress={() => openMagpieApp()}
-              />
-            </If>
-          }
-        >
+        <Card title={t("setMagpieGroup")}>
           <Switch
             testID="magpie-auto-sync-switch"
             checked={magpieAutoSync()}
@@ -472,7 +459,7 @@ export function SettingsScreen() {
           <If when={mp().installed}>
             <View class="pt-2 border-t border-border gap-1.5">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[11.5px] text-foreground">{t("magpiePluginStatus")}</Text>
+                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("magpiePluginStatus")}</Text>
                 <Badge
                   label={
                     mp().pluginInstalled && mp().pluginConnected
@@ -533,8 +520,8 @@ export function SettingsScreen() {
             <If when={autoUnloadEnabled()}>
               <View class="gap-1.5 pl-1">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[11.5px] text-foreground">{t("setIdleUnload")}</Text>
-                  <View class="w-32">
+                  <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("setIdleUnload")}</Text>
+                  <View class="w-32 shrink-0">
                     <Select
                       testID="ttl-preset-select"
                       value={ttlPresetValue()}
@@ -545,8 +532,8 @@ export function SettingsScreen() {
                 </View>
 
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[11.5px] text-foreground">{t("setTtlCustom")}</Text>
-                  <View class="w-24">
+                  <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("setTtlCustom")}</Text>
+                  <View class="w-24 shrink-0">
                     <Input
                       testID="ttl-seconds-input"
                       value={ttlDraft()}
@@ -608,8 +595,8 @@ export function SettingsScreen() {
         {/* General */}
         <Card title={t("setGeneralGroup")}>
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11.5px] text-foreground">{t("setLanguage")}</Text>
-            <View class="w-32">
+            <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("setLanguage")}</Text>
+            <View class="w-32 shrink-0">
               <Select
                 testID="language-select"
                 value={localeSetting()}

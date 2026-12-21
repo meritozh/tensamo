@@ -76,7 +76,7 @@ export function Button(props: ButtonProps) {
       }
       onPress={() => props.onPress?.()}
       class={`flex-row items-center justify-center ${VARIANT_BG[variant()]} ${SIZE_STYLE[size()]} ${MOTION.pressClass} disabled:opacity-45`}
-      classList={{ "flex-1": Boolean(props.fullWidth) }}
+      classList={{ "min-w-0 flex-1": Boolean(props.fullWidth) }}
     >
       <If when={props.icon}>
         {(name) => <Icon name={name()} size={size() === "xs" ? "xs" : "sm"} tone={VARIANT_ICON_TONE[variant()]} />}

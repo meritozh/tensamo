@@ -1,4 +1,37 @@
 import { expect, open, test } from "nsh/test";
+import type { LayoutTreeNode } from "nsh/test";
+import { createCustomModelDescriptor, normalizeCustomModelId } from "./src/engines/catalog";
+
+function findNodeByTestId(
+  nodes: LayoutTreeNode[],
+  testID: string,
+): LayoutTreeNode | null {
+  for (const node of nodes) {
+    if (node.testID === testID) return node;
+    const found = findNodeByTestId(node.children, testID);
+    if (found) return found;
+  }
+  return null;
+}
+
+function collectOverflows(
+  nodes: LayoutTreeNode[],
+  maxRight: number,
+  out: string[] = [],
+): string[] {
+  for (const node of nodes) {
+    if (!node.hidden && node.frame.width > 0 && node.frame.height > 0) {
+      const right = node.frame.x + node.frame.width;
+      if (right > maxRight) {
+        out.push(
+          `${node.type}${node.testID ? `#${node.testID}` : ""} right=${right.toFixed(1)} (x=${node.frame.x.toFixed(1)}, w=${node.frame.width.toFixed(1)})`,
+        );
+      }
+    }
+    collectOverflows(node.children, maxRight, out);
+  }
+  return out;
+}
 
 // Disable Magpie mutation and remote Hub access during automated headless tests so the developer's
 // live ~/.config/magpie/providers.json is never modified and tests run strictly against local models.
@@ -22,6 +55,13 @@ test("renders main panel with hardware summary, Magpie card, and toggles Chinese
 
   expect(app.shows("text:Magpie 统一网关")).toBe(true);
   expect(app.shows("id:install-magpie-plugin-btn")).toBe(true);
+  expect(app.shows("text:打开 Magpie")).toBe(false);
+  expect(app.shows("id:agent-claude")).toBe(false);
+  expect(app.shows("id:agent-codex")).toBe(false);
+  expect(app.shows("id:agent-opencode")).toBe(false);
+  expect(app.shows("id:agent-pi")).toBe(false);
+  expect(app.shows("id:custom-model-input")).toBe(true);
+  expect(app.shows("id:custom-model-submit")).toBe(true);
   expect(app.shows("text:性能推荐与调优")).toBe(true);
   expect(app.shows("text:启动")).toBe(true);
 
@@ -47,6 +87,7 @@ test("navigates to Settings and Logs screens, switches engines, and shows TTL co
   await app.waitFor("id:pick-engine-tensa");
   expect(app.shows("id:simulated-mode-switch")).toBe(false);
   expect(app.shows("text:自动接入 Magpie")).toBe(true);
+  expect(app.shows("text:打开 Magpie")).toBe(false);
   expect(app.shows("id:settings-install-magpie-plugin-btn")).toBe(true);
   expect(app.shows("text:按需自动加载（Auto-Load）")).toBe(true);
   expect(app.shows("text:空闲自动卸载（Auto-Unload）")).toBe(true);
@@ -81,6 +122,94 @@ test("navigates to Settings and Logs screens, switches engines, and shows TTL co
   await app.waitFor("id:logs-back");
   await app.press("id:logs-back");
   await app.waitFor("id:main-action-btn");
+});
+
+test("keeps all main-panel elements within 396px width for long model metadata", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 396,
+    height: 680,
+    storage: {
+      "tensamo.settings.v1": JSON.stringify({
+        magpieAutoSync: false,
+        offline: true,
+        lazyLoad: false,
+        autoUnload: true,
+        ttlSeconds: 600,
+        engine: "tensa",
+        modelId: "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+      }),
+    },
+  });
+
+  await app.waitFor("id:model-select");
+  const overflows = collectOverflows(app.layoutTree(), 397);
+  expect(overflows).toEqual([]);
+});
+
+test("shows toast as floating overlay without shifting layout", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 396,
+    height: 680,
+    storage: TEST_STORAGE,
+  });
+
+  await app.waitFor("id:model-select");
+  const before = findNodeByTestId(app.layoutTree(), "model-select");
+  expect(before).not.toBeNull();
+
+  await app.press("id:copy-magpie-slug");
+  await app.waitFor("id:floating-toast");
+  const tree = app.layoutTree();
+  const toast = findNodeByTestId(tree, "floating-toast");
+  const after = findNodeByTestId(tree, "model-select");
+  expect(toast).not.toBeNull();
+  expect(after).not.toBeNull();
+  expect(toast!.frame.y).toBeLessThan(100);
+  expect(after!.frame.y).toBe(before!.frame.y);
+});
+
+test("validates custom owner/repo model input and normalizes HF/ModelScope URLs", async () => {
+  expect(normalizeCustomModelId("mlx-community/Qwen4-35B-A3B-oQ4e-mtp")).toBe(
+    "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+  );
+  expect(normalizeCustomModelId("unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M")).toBe(
+    "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M",
+  );
+  expect(
+    normalizeCustomModelId("https://huggingface.co/mlx-community/gemma-4-E4B-it-4bit/tree/main"),
+  ).toBe("mlx-community/gemma-4-E4B-it-4bit");
+  expect(
+    normalizeCustomModelId("https://www.modelscope.cn/models/Qwen/Qwen3-8B-MLX-4bit?foo=1"),
+  ).toBe("Qwen/Qwen3-8B-MLX-4bit");
+  expect(normalizeCustomModelId("invalid-single-segment")).toBeNull();
+  expect(normalizeCustomModelId("a/b/c")).toBeNull();
+  expect(normalizeCustomModelId("../evil")).toBeNull();
+
+  const gguf = createCustomModelDescriptor("unsloth/Foo-7B-GGUF:Q4_K_M");
+  expect(gguf.format).toBe("gguf");
+  expect(gguf.supportedEngines).toEqual(["splash"]);
+  expect(gguf.isCustom).toBe(true);
+
+  const gemma = createCustomModelDescriptor("unsloth/gemma-4-E4B-it-UD-MLX-4bit");
+  expect(gemma.format).toBe("mlx");
+  expect(gemma.supportedEngines).toEqual(["tensa"]);
+
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 396,
+    height: 680,
+    storage: TEST_STORAGE,
+  });
+
+  await app.waitFor("id:custom-model-input");
+  await app.type("id:custom-model-input", "invalid-single-segment");
+  await app.press("id:custom-model-submit");
+  await app.waitFor("id:floating-toast");
+  expect(app.shows("text:请输入有效的 owner/repo 名称，或 Hugging Face / ModelScope 链接")).toBe(
+    true,
+  );
 });
 
 test("auto-loads model on first request and auto-unloads when idle TTL expires", async () => {

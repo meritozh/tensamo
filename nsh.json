@@ -19,13 +19,21 @@
   },
   "window": {
     "title": "Tensamo",
+    "frame": "none",
     "defaultSize": {
       "width": 396,
       "height": 680
     },
     "resizable": false,
+    "movable": false,
+    "minimizable": false,
     "maximizable": false,
-    "closeOnPress": false
+    "closable": false,
+    "closeOnPress": false,
+    "level": "floating",
+    "taskbar": false,
+    "workspaces": "all",
+    "shadow": true
   },
   "dependencies": {
     "tensamo-native": {

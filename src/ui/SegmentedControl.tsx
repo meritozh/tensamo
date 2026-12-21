@@ -27,10 +27,10 @@ export function SegmentedControl<T extends string>(props: SegmentedControlProps<
             selected={props.value === opt().value}
             disabled={opt().disabled}
             onPress={() => props.onChange(opt().value)}
-            class="flex-1 items-center justify-center rounded-[6px] py-1 px-2 selected:bg-card"
+            class="min-w-0 flex-1 items-center justify-center rounded-[6px] py-1 px-1.5 selected:bg-card"
           >
             <Text
-              class="truncate text-[11px] font-medium text-muted-foreground"
+              class="max-w-full truncate text-[11px] font-medium text-muted-foreground"
               classList={{
                 "text-foreground font-semibold": props.value === opt().value,
               }}

@@ -12,14 +12,10 @@ import trayIcon from "./assets/tray.svg";
 import { PanelRoot } from "./src/PanelRoot";
 import {
   activeEngine,
-  derivedPhase,
   initStore,
   isServerRunning,
   launchAtLogin,
-  liveMetrics,
   refreshHardwareAndModels,
-  runMeasureBenchmark,
-  selectedModel,
   startServer,
   stopServer,
   toggleLaunchAtLogin,
@@ -27,6 +23,17 @@ import {
 import { resolvedLocale, t } from "./src/i18n";
 
 const PANEL_SIZE: Size = { width: 396, height: 680 };
+
+function anchorTopRight(size: Size): Point {
+  const all = displays();
+  const display = all.find((d) => d.primary) ?? all[0];
+  if (!display) return { x: 12, y: 32 };
+  const vis = display.visibleBounds;
+  return {
+    x: Math.max(vis.origin.x + 8, Math.round(vis.origin.x + vis.size.width - size.width - 12)),
+    y: Math.round(vis.origin.y + 6),
+  };
+}
 
 function anchorBelowIcon(iconBounds: Bounds, size: Size): Point {
   const all = displays();
@@ -54,74 +61,69 @@ function anchorBelowIcon(iconBounds: Bounds, size: Size): Point {
 function AppShell() {
   initStore();
   const win = currentWindow();
+  let lastTrayBounds: Bounds | null = null;
   let lastHideAt = 0;
 
-  // Closing hides back to the menu bar instead of quitting.
-  win.on("closePress", () => {
+  win.setBounds({ origin: anchorTopRight(PANEL_SIZE), size: PANEL_SIZE });
+
+  const hidePanel = () => {
     lastHideAt = Date.now();
     win.hide();
-  });
+  };
 
-  // Clicking the tray toggles the panel under the menu-bar icon cleanly.
-  const toggleFromTray = (bounds: Bounds | null) => {
-    const st = win.state();
-    const visible = Boolean(st?.visible);
-    if (visible) {
-      lastHideAt = Date.now();
-      win.hide();
-      return;
-    }
-    if (Date.now() - lastHideAt < 250) return;
+  const showPanelAt = (bounds: Bounds | null) => {
+    if (bounds) lastTrayBounds = bounds;
     refreshHardwareAndModels();
-    if (bounds) {
-      win.setBounds({ origin: anchorBelowIcon(bounds, PANEL_SIZE) });
-    }
+    const target = lastTrayBounds
+      ? anchorBelowIcon(lastTrayBounds, PANEL_SIZE)
+      : anchorTopRight(PANEL_SIZE);
+    win.setBounds({ origin: target, size: PANEL_SIZE });
     win.show();
     win.focus();
   };
 
+  // True tray popover behavior: hide on close press or losing focus (clicking outside).
+  win.on("closePress", hidePanel);
+  win.on("focusChange", ({ focused }) => {
+    if (!focused) hidePanel();
+  });
+  Application.on("reopen", () => showPanelAt(lastTrayBounds));
+
+  // Clicking the tray toggles the panel directly under the menu-bar icon.
+  const toggleFromTray = (bounds: Bounds | null) => {
+    if (bounds) lastTrayBounds = bounds;
+    const st = win.state();
+    const visible = Boolean(st?.visible);
+    if (visible) {
+      hidePanel();
+      return;
+    }
+    if (Date.now() - lastHideAt < 250) return;
+    showPanelAt(bounds);
+  };
+
   effect(() => {
-    // Track theme & locale so menu-bar title and menu labels stay reactive.
+    // Track theme & locale so menu-bar tooltip and context menu labels stay reactive.
     colorScheme();
     resolvedLocale();
 
-    const phase = derivedPhase();
     const running = isServerRunning();
-    const m = liveMetrics();
     const eng = activeEngine() === "tensa" ? t("tensaName") : t("splashName");
-    const liveSpeed = m.liveDecodeTps > 0 ? m.liveDecodeTps : m.avgDecodeTps;
-    const titleRuns =
-      running && liveSpeed > 0
-        ? [{ text: `${Math.round(liveSpeed)} tok/s` }]
-        : phase === "loading"
-          ? [{ text: "…" }]
-          : [];
-
-    const tooltip = running
-      ? `${t("appName")} — ${eng} · ${selectedModel().name}${
-          liveSpeed > 0 ? ` (${liveSpeed.toFixed(1)} tok/s)` : ""
-        }`
-      : `${t("appName")} — ${eng} (${t("phaseStopped")})`;
+    const visible = Boolean(win.state()?.visible);
 
     Tray.set({
       icon: trayIcon,
-      tooltip,
-      title: titleRuns,
-      titlePlacement: "right",
+      tooltip: t("appName"),
+      title: [],
       onClick: ({ bounds }) => toggleFromTray(bounds),
       menu: [
         {
-          label: win.state()?.visible ? "Hide Tensamo" : "Show Tensamo",
+          label: visible ? t("trayHide") : t("trayShow"),
           onSelect: () => toggleFromTray(null),
         },
         {
           label: running ? `${t("btnStop")} ${eng}` : `${t("btnStart")} ${eng}`,
           onSelect: () => (running ? stopServer(false) : startServer()),
-        },
-        {
-          label: t("btnMeasure"),
-          disabled: !running,
-          onSelect: () => void runMeasureBenchmark(),
         },
         { type: "separator" },
         {
@@ -142,18 +144,28 @@ function AppShell() {
 
   cleanup(() => Tray.set(null));
 
-  return <PanelRoot />;
+  return <PanelRoot onDismiss={hidePanel} />;
 }
 
 mount(() => (
   <Window
     id="main"
     title="Tensamo"
+    kind="popup"
+    frame="none"
     defaultSize={PANEL_SIZE}
     resizable={false}
+    movable={false}
+    minimizable={false}
     maximizable={false}
+    closable={false}
     closeOnPress={false}
+    closeOnEscape={false}
+    closeOnBlur={false}
     level="floating"
+    taskbar={false}
+    workspaces="all"
+    shadow={true}
   >
     {AppShell}
   </Window>

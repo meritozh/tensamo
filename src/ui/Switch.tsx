@@ -24,7 +24,7 @@ export function Switch(props: SwitchProps) {
       thumbClass="size-4 rounded-full bg-white shadow-sm transition duration-200 origin-left active:scale-x-125 checked:translate-x-4 checked:bg-primary-foreground checked:origin-right"
     >
       <If when={props.label}>
-        <View class="flex-1 gap-0.5">
+        <View class="min-w-0 flex-1 gap-0.5">
           <Text class="text-[12px] font-medium text-foreground">{props.label}</Text>
           <If when={props.description}>
             {(d) => <Text class="text-[10.5px] text-muted-foreground">{d()}</Text>}

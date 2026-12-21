@@ -29,7 +29,11 @@ const STRINGS = {
 
     // Controls
     btnStart: "Start",
+    btnDownloadStart: "Download & Start",
     btnStop: "Stop",
+    btnUseModel: "Use",
+    trayShow: "Show Tensamo",
+    trayHide: "Hide Tensamo",
     btnCancel: "Cancel",
     btnRestart: "Restart",
     btnUnload: "Unload",
@@ -54,7 +58,6 @@ const STRINGS = {
     secPerf: "Performance & Tuning",
     secMemory: "Memory",
     secSpeed: "Generation speed",
-    secAgents: "Assign in Magpie",
     secSettings: "Settings",
     secLogs: "Engine Logs",
 
@@ -65,21 +68,17 @@ const STRINGS = {
     magpiePluginMissing: "Plugin Not Installed",
     magpieOffline: "Magpie Stopped",
     magpieMissing: "Not Installed",
-    magpieOpen: "Open Magpie",
-    magpieSync: "Sync",
+    magpieSync: "Retry Sync",
     magpieInstallPlugin: "Install Magpie Plugin",
     magpieInstallingPlugin: "Installing…",
     magpieReinstallPlugin: "Reinstall Plugin",
     magpieUninstallPlugin: "Uninstall",
     magpiePluginStatus: "Magpie plugin",
-    magpieNeedPlugin: "Install the Magpie plugin first to route {agent}",
     magpieSubNeedPlugin: "One-click install the built-in Tensamo plugin to expose local models in Magpie",
     magpieSubRunning: "Plugin connected via {url} · dynamic runtime.json routing",
     magpieSubStopped: "Magpie running ({url}) · start Tensamo engine to sync",
     magpieSubNotRunning: "Start Magpie so agents can reach tensamo/*",
     magpieSubMissing: "Install Magpie.app to expose a unified API gateway",
-    agentAssigned: "Switched {agent} in Magpie to {slug}",
-    agentNeedServer: "Start the engine first to route {agent}",
 
     // Hardware
     hwSummary: "{chip} · {gpu} GPU · {ram} GB · {bw} GB/s",
@@ -91,7 +90,9 @@ const STRINGS = {
 
     // Model card
     localTag: "On this Mac",
+    customTag: "Custom",
     catalogTag: "Catalog",
+    customModelPlaceholder: "owner/repo or HF / ModelScope URL",
     contextAuto: "Auto",
     contextLabel: "Context",
     fitsOk: "Fits comfortably ({need} / {budget})",
@@ -135,9 +136,6 @@ const STRINGS = {
     speedPrefill: "Prefill {v} tok/s",
     speedDraftAcc: "Spec accept {pct}%",
     speedQueued: "{n} queued",
-
-    // Agents
-    agentNeedCtx: "{agent} works best with ≥ {need}K context",
 
     // Settings
     setRestartBanner: "Changes take effect after restarting the server",
@@ -200,6 +198,8 @@ const STRINGS = {
     noticePluginUninstalled: "Removed Tensamo plugin from Magpie",
     noticeAppliedRec: "Applied hardware-recommended settings",
     noticeAppliedBest: "Applied fastest measured config ({decode} tok/s)",
+    noticeInvalidModelId: "Enter a valid owner/repo name or Hugging Face / ModelScope URL",
+    noticeUseCustomModel: "Added {id} (source: {source})",
     logsEmpty: "No engine output yet.",
   },
   "zh-Hans": {
@@ -227,7 +227,11 @@ const STRINGS = {
 
     // Controls
     btnStart: "启动",
+    btnDownloadStart: "下载并启动",
     btnStop: "停止",
+    btnUseModel: "启用",
+    trayShow: "显示 Tensamo",
+    trayHide: "隐藏 Tensamo",
     btnCancel: "取消",
     btnRestart: "重启",
     btnUnload: "卸载显存",
@@ -252,7 +256,6 @@ const STRINGS = {
     secPerf: "性能推荐与调优",
     secMemory: "统一内存",
     secSpeed: "生成速度",
-    secAgents: "在 Magpie 中切换代理",
     secSettings: "设置",
     secLogs: "引擎日志",
 
@@ -263,21 +266,17 @@ const STRINGS = {
     magpiePluginMissing: "未安装插件",
     magpieOffline: "Magpie 未运行",
     magpieMissing: "未安装",
-    magpieOpen: "打开 Magpie",
-    magpieSync: "立即同步",
+    magpieSync: "重试同步",
     magpieInstallPlugin: "一键安装 Magpie 插件",
     magpieInstallingPlugin: "正在安装…",
     magpieReinstallPlugin: "更新插件",
     magpieUninstallPlugin: "卸载插件",
     magpiePluginStatus: "Magpie 插件",
-    magpieNeedPlugin: "请先一键安装 Magpie 插件再切换 {agent}",
     magpieSubNeedPlugin: "一键安装内置 Tensamo 插件到 Magpie，无需手动配置端口与密钥",
     magpieSubRunning: "已通过插件接入 {url} · runtime.json 动态路由",
     magpieSubStopped: "Magpie 运行中 ({url}) · 启动本地引擎后自动接入",
     magpieSubNotRunning: "请启动 Magpie，让所有代理通过统一网关调用 tensamo/*",
     magpieSubMissing: "未检测到 /Applications/magpie.app",
-    agentAssigned: "已通过 Magpie 将 {agent} 切换为 {slug}",
-    agentNeedServer: "请先启动引擎再切换 {agent}",
 
     // Hardware
     hwSummary: "{chip} · {gpu} 核 GPU · {ram} GB · {bw} GB/s",
@@ -289,7 +288,9 @@ const STRINGS = {
 
     // Model card
     localTag: "本机已有",
+    customTag: "自定义",
     catalogTag: "模型目录",
+    customModelPlaceholder: "输入 owner/repo 或 HF / ModelScope 链接",
     contextAuto: "自动",
     contextLabel: "上下文",
     fitsOk: "内存充裕 ({need} / {budget})",
@@ -333,9 +334,6 @@ const STRINGS = {
     speedPrefill: "预填充 {v} tok/s",
     speedDraftAcc: "投机接受率 {pct}%",
     speedQueued: "{n} 排队",
-
-    // Agents
-    agentNeedCtx: "{agent} 建议上下文 ≥ {need}K",
 
     // Settings
     setRestartBanner: "配置已更改，重启引擎后生效",
@@ -398,6 +396,8 @@ const STRINGS = {
     noticePluginUninstalled: "已从 Magpie 卸载 Tensamo 插件",
     noticeAppliedRec: "已应用本机硬件推荐参数",
     noticeAppliedBest: "已应用实测最快配置 ({decode} tok/s)",
+    noticeInvalidModelId: "请输入有效的 owner/repo 名称，或 Hugging Face / ModelScope 链接",
+    noticeUseCustomModel: "已添加 {id}（下载源：{source}）",
     logsEmpty: "暂无引擎日志输出。",
   },
 } as const;
