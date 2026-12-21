@@ -11,8 +11,11 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, OnceLock},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{
+        Mutex, Once, OnceLock,
+        atomic::{AtomicI32, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use nsh_core::prelude::*;
@@ -173,6 +176,102 @@ impl Default for SupervisorState {
 
 static SUPERVISOR: OnceLock<Mutex<SupervisorState>> = OnceLock::new();
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static ACTIVE_PGID: AtomicI32 = AtomicI32::new(0);
+static LIVE_PGIDS: OnceLock<Mutex<Vec<(i32, String)>>> = OnceLock::new();
+static ATEXIT_ONCE: Once = Once::new();
+
+fn live_pgids() -> &'static Mutex<Vec<(i32, String)>> {
+    LIVE_PGIDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn track_pgid(pgid: i32, engine: &str) {
+    if pgid <= 0 {
+        return;
+    }
+    if let Ok(mut guard) = live_pgids().lock() {
+        if !guard.iter().any(|(id, _)| *id == pgid) {
+            guard.push((pgid, engine.to_owned()));
+        }
+    }
+}
+
+fn untrack_pgid(pgid: i32) {
+    if let Ok(mut guard) = live_pgids().lock() {
+        guard.retain(|(id, _)| *id != pgid);
+    }
+}
+
+fn is_pgid_alive(pgid: i32) -> bool {
+    if pgid <= 0 {
+        return false;
+    }
+    let rc = unsafe { libc::killpg(pgid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+fn terminate_pgid_blocking(pgid: i32, graceful_sig: i32, grace_timeout: Duration) {
+    if pgid <= 0 {
+        return;
+    }
+    unsafe {
+        libc::killpg(pgid, graceful_sig);
+    }
+    if graceful_sig != libc::SIGKILL && !grace_timeout.is_zero() {
+        let deadline = Instant::now() + grace_timeout;
+        loop {
+            unsafe {
+                while libc::waitpid(-pgid, std::ptr::null_mut(), libc::WNOHANG) > 0 {}
+            }
+            if !is_pgid_alive(pgid) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    unsafe {
+        libc::killpg(pgid, libc::SIGKILL);
+    }
+    let kill_deadline = Instant::now() + Duration::from_millis(400);
+    loop {
+        unsafe {
+            while libc::waitpid(-pgid, std::ptr::null_mut(), libc::WNOHANG) > 0 {}
+        }
+        if !is_pgid_alive(pgid) || Instant::now() >= kill_deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+extern "C" fn cleanup_on_process_exit() {
+    let mut had_any = false;
+    let active = ACTIVE_PGID.swap(0, Ordering::SeqCst);
+    if active > 0 {
+        had_any = true;
+        terminate_pgid_blocking(active, libc::SIGTERM, Duration::from_millis(600));
+    }
+    if let Some(mutex) = LIVE_PGIDS.get() {
+        if let Ok(mut guard) = mutex.try_lock() {
+            let remaining: Vec<(i32, String)> = guard.drain(..).collect();
+            drop(guard);
+            for (pgid, _eng) in remaining {
+                if pgid > 0 && pgid != active {
+                    had_any = true;
+                    terminate_pgid_blocking(pgid, libc::SIGKILL, Duration::ZERO);
+                }
+            }
+        }
+    }
+    if had_any {
+        let _ = magpie::write_runtime_stopped();
+    }
+}
 
 fn state() -> &'static Mutex<SupervisorState> {
     SUPERVISOR.get_or_init(|| Mutex::new(SupervisorState::default()))
@@ -672,6 +771,8 @@ fn start_real_splash(
     } else {
         args.push(format!("{}s", cfg.idle_release_s));
     }
+    args.push("--shutdown-timeout".to_owned());
+    args.push("2".to_owned());
     if cfg.max_context > 0 {
         args.push("--max-context".to_owned());
         if cfg.max_context % 1024 == 0 {
@@ -845,6 +946,12 @@ fn merged_no_proxy(required: &[&str]) -> String {
 }
 
 fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<(), String> {
+    ATEXIT_ONCE.call_once(|| {
+        unsafe {
+            libc::atexit(cleanup_on_process_exit);
+        }
+    });
+
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn {engine} process: {e}"))?;
@@ -870,6 +977,8 @@ fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<()
             }
             return Ok(());
         }
+        ACTIVE_PGID.store(pid as i32, Ordering::SeqCst);
+        track_pgid(pid as i32, engine);
         guard.backend = ActiveBackend::ChildProcess {
             pid,
             engine: engine.to_owned(),
@@ -878,6 +987,8 @@ fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<()
 
     std::thread::spawn(move || {
         let status = child.wait();
+        let _ = ACTIVE_PGID.compare_exchange(pid as i32, 0, Ordering::SeqCst, Ordering::SeqCst);
+        untrack_pgid(pid as i32);
         let should_mark_offline = {
             let mut guard = state().lock().unwrap();
             if guard.generation != gen_id {
@@ -1043,6 +1154,7 @@ pub fn stop_engine(force: bool) -> Result<SupervisorSnapshot, String> {
     match backend {
         ActiveBackend::None => {}
         ActiveBackend::ChildProcess { pid, engine } => {
+            let pgid = pid as i32;
             let sig = if force {
                 libc::SIGKILL
             } else if engine == "splash" {
@@ -1050,17 +1162,16 @@ pub fn stop_engine(force: bool) -> Result<SupervisorSnapshot, String> {
             } else {
                 libc::SIGTERM
             };
-            unsafe {
-                libc::killpg(pid as i32, sig);
-            }
-            if !force {
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(4));
-                    unsafe {
-                        libc::killpg(pid as i32, libc::SIGKILL);
-                    }
-                });
-            }
+            let grace = if force {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(3)
+            };
+            std::thread::spawn(move || {
+                terminate_pgid_blocking(pgid, sig, grace);
+                let _ = ACTIVE_PGID.compare_exchange(pgid, 0, Ordering::SeqCst, Ordering::SeqCst);
+                untrack_pgid(pgid);
+            });
         }
     }
 
@@ -1079,6 +1190,62 @@ pub fn stop_engine(force: bool) -> Result<SupervisorSnapshot, String> {
     }
 
     Ok(get_snapshot())
+}
+
+/// Synchronously terminates the active engine and any in-flight stopping process groups,
+/// waiting up to `timeout_ms` for graceful shutdown before escalating to `SIGKILL`.
+pub fn shutdown_blocking(timeout_ms: u32) -> SupervisorSnapshot {
+    let (targets, should_offline) = {
+        let mut guard = state().lock().unwrap();
+        let was_active = !matches!(guard.backend, ActiveBackend::None);
+        let sync = guard.sync_magpie && (was_active || guard.magpie_synced);
+        guard.stop_requested = true;
+        guard.generation += 1;
+        guard.phase = "stopped".to_owned();
+        guard.internal_port = 0;
+        guard.internal_token.clear();
+        guard.load_stage.clear();
+        guard.load_progress = 0.0;
+        guard.magpie_synced = false;
+        guard.magpie_model_slug.clear();
+        guard.magpie_error.clear();
+
+        let mut list: Vec<(i32, String)> = Vec::new();
+        if let ActiveBackend::ChildProcess { pid, engine } =
+            std::mem::replace(&mut guard.backend, ActiveBackend::None)
+        {
+            list.push((pid as i32, engine));
+        }
+        if let Ok(mut pgids) = live_pgids().lock() {
+            for (pgid, engine) in pgids.drain(..) {
+                if pgid > 0 && !list.iter().any(|(existing, _)| *existing == pgid) {
+                    list.push((pgid, engine));
+                }
+            }
+        }
+        ACTIVE_PGID.store(0, Ordering::SeqCst);
+        (list, sync)
+    };
+
+    let grace = Duration::from_millis(u64::from(timeout_ms));
+    for (pgid, engine) in targets {
+        let sig = if engine == "splash" {
+            libc::SIGINT
+        } else {
+            libc::SIGTERM
+        };
+        terminate_pgid_blocking(pgid, sig, grace);
+    }
+
+    if should_offline {
+        let _ = magpie::write_runtime_stopped();
+        let st = magpie::probe_status("", false);
+        if st.plugin_installed && st.plugin_connected {
+            magpie::spawn_detached_sync();
+        }
+    }
+
+    get_snapshot()
 }
 
 fn find_tensa_host_binary() -> Option<PathBuf> {
@@ -1137,5 +1304,28 @@ fn tensamo_data_dir() -> PathBuf {
         PathBuf::from(home).join("Library/Application Support/dev.tensamo.app")
     } else {
         PathBuf::from("/tmp/tensamo")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_blocking_terminates_stubborn_process_group() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "trap \"\" TERM; sleep 60 & wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("spawn stubborn shell");
+        let pgid = child.id() as i32;
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(is_pgid_alive(pgid));
+
+        terminate_pgid_blocking(pgid, libc::SIGTERM, Duration::from_millis(200));
+        assert!(!is_pgid_alive(pgid));
     }
 }

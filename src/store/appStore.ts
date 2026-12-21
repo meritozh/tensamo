@@ -336,9 +336,18 @@ export function initStore() {
     .then((v) => launchAtLoginSig.set(v))
     .catch(() => {});
 
+  try {
+    Application.setQuitRequestOptions({ system: true });
+  } catch {}
+
+  Application.on("quitRequest", () => {
+    shutdownForQuit(1500);
+    Application.quit();
+  });
+
   Application.on("quit", () => {
     try {
-      Engines.stop(false);
+      Engines.shutdown(150);
     } catch {}
   });
 
@@ -852,6 +861,18 @@ export function stopServer(force = false) {
       magpieSig.set(Magpie.status());
     } catch {}
   } catch {}
+}
+
+export function shutdownForQuit(timeoutMs = 1500) {
+  try {
+    const snap = Engines.shutdown(timeoutMs);
+    supervisorSig.set(snap);
+  } catch {}
+  metricsSig.set(EMPTY_METRICS);
+  lastCompletedCount = 0;
+  lastObservedDecodeTps = 0;
+  lastObservedTtftMs = 0;
+  settingsDirtySig.set(false);
 }
 
 export async function restartServer() {

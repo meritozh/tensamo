@@ -606,6 +606,19 @@ pub fn trigger_sync() -> Result<(), String> {
     run_magpie(&bin, &["sync"]).map(|_| ())
 }
 
+/// Spawns `magpie sync` detached so exiting Tensamo doesn't wait on the CLI.
+pub fn spawn_detached_sync() {
+    let Some(bin) = find_magpie_binary() else {
+        return;
+    };
+    let _ = Command::new(bin)
+        .args(["sync"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
 /// Assigns a coding agent in Magpie to use `tensamo/<model_id>`.
 pub fn assign_agent(agent: &str, model_id: &str) -> Result<String, String> {
     let Some(bin) = find_magpie_binary() else {

@@ -20,6 +20,7 @@
   "window": {
     "title": "Tensamo",
     "frame": "none",
+    "transparent": true,
     "defaultSize": {
       "width": 396,
       "height": 680

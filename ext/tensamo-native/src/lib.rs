@@ -81,6 +81,12 @@ impl Engines {
         supervisor::stop_engine(force)
     }
 
+    /// Synchronously stops all supervised engine process groups and waits (escalating to SIGKILL)
+    /// before Tensamo exits so GPU/RAM memory is immediately reclaimed.
+    pub fn shutdown(timeout_ms: u32) -> SupervisorSnapshot {
+        supervisor::shutdown_blocking(timeout_ms)
+    }
+
     /// Returns the current supervisor snapshot.
     pub fn status() -> SupervisorSnapshot {
         supervisor::get_snapshot()

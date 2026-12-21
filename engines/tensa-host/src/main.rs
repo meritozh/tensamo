@@ -16,7 +16,10 @@ use std::{
     io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -168,6 +171,41 @@ fn hardware() -> Result<()> {
 }
 
 async fn serve(args: ServeArgs) -> Result<()> {
+    let shutdown_slot: Arc<Mutex<Option<ShutdownSignal>>> = Arc::new(Mutex::new(None));
+    let early_cancel = Arc::new(tokio::sync::Notify::new());
+    let early_cancelled = Arc::new(AtomicBool::new(false));
+    if let Some(pid) = args.parent_pid {
+        watch_parent(
+            pid,
+            Arc::clone(&shutdown_slot),
+            Arc::clone(&early_cancel),
+            Arc::clone(&early_cancelled),
+        );
+    }
+    let sig_cancel = Arc::clone(&early_cancel);
+    let sig_flag = Arc::clone(&early_cancelled);
+    let early_signal_task = tokio::spawn(async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut sigterm = signal(SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = async {
+                    if let Some(ref mut s) = sigterm {
+                        let _ = s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+        sig_flag.store(true, Ordering::SeqCst);
+        sig_cancel.notify_waiters();
+    });
+
     let mut hub_cfg = hub::HubConfig::from_env(args.hf_endpoint.clone(), args.offline);
     let model_id_for_progress = args.model_id.clone();
     hub_cfg.progress = Some(Arc::new(move |p| {
@@ -185,9 +223,22 @@ async fn serve(args: ServeArgs) -> Result<()> {
         );
     }));
 
-    let resolved = hub::resolve_or_download(args.model_dir.as_deref(), &args.model_id, &hub_cfg)
-        .await
-        .with_context(|| format!("cannot resolve model `{}`", args.model_id))?;
+    let resolved = tokio::select! {
+        res = hub::resolve_or_download(args.model_dir.as_deref(), &args.model_id, &hub_cfg) => {
+            res.with_context(|| format!("cannot resolve model `{}`", args.model_id))?
+        }
+        () = async {
+            if early_cancelled.load(Ordering::SeqCst) {
+                return;
+            }
+            early_cancel.notified().await;
+        } => {
+            early_signal_task.abort();
+            tracing::info!("cancelled during model resolve/download; exiting");
+            emit("stopped", json!({}));
+            return Ok(());
+        }
+    };
     let model_dir = resolved.model_dir;
     let tokenizer = resolved.tokenizer_path;
     let template = resolved.chat_template_path;
@@ -231,8 +282,18 @@ async fn serve(args: ServeArgs) -> Result<()> {
     }
 
     let shutdown = state.shutdown_signal();
-    if let Some(pid) = args.parent_pid {
-        watch_parent(pid, shutdown.clone());
+    if let Ok(mut slot) = shutdown_slot.lock() {
+        *slot = Some(shutdown.clone());
+    }
+    early_signal_task.abort();
+    if early_cancelled.load(Ordering::SeqCst)
+        || args
+            .parent_pid
+            .is_some_and(|p| std::os::unix::process::parent_id() != p)
+    {
+        tracing::info!("cancelled before server startup; exiting");
+        emit("stopped", json!({}));
+        return Ok(());
     }
     let watchdog = models.spawn_watchdog();
     let router = tensa_server::build_unified_router(state, None);
@@ -254,13 +315,21 @@ async fn serve(args: ServeArgs) -> Result<()> {
         emit("loading", json!({ "model": args.model_id }));
         let started = Instant::now();
         let opts = tensa_runtime::AcquireOptions { keep_alive: Some(keep_alive), pin: args.keep_alive_s == 0 };
-        match models.preload(&args.model_id, opts).await {
-            Ok(_) => emit(
+        let preload_outcome = tokio::select! {
+            res = models.preload(&args.model_id, opts) => Some(res),
+            () = shutdown.wait() => None,
+        };
+        match preload_outcome {
+            Some(Ok(_)) => emit(
                 "ready",
                 json!({ "model": args.model_id, "loadSeconds": started.elapsed().as_secs_f64() }),
             ),
-            Err(err) => {
+            Some(Err(err)) => {
                 emit("error", json!({ "message": format!("cannot load {}: {err}", args.model_id) }));
+                shutdown.trigger();
+            }
+            None => {
+                tracing::info!("shutdown requested during preload; cancelling");
                 shutdown.trigger();
             }
         }
@@ -410,14 +479,25 @@ fn register_qwen4(
 }
 
 /// Stops the server once Tensamo, our parent, has gone (the child is then reparented).
-fn watch_parent(pid: u32, shutdown: ShutdownSignal) {
+fn watch_parent(
+    pid: u32,
+    shutdown_slot: Arc<Mutex<Option<ShutdownSignal>>>,
+    early_cancel: Arc<tokio::sync::Notify>,
+    early_cancelled: Arc<AtomicBool>,
+) {
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
             if std::os::unix::process::parent_id() != pid {
                 tracing::info!("Tensamo exited; stopping");
-                shutdown.trigger();
-                return;
+                early_cancelled.store(true, Ordering::SeqCst);
+                early_cancel.notify_waiters();
+                let maybe_shutdown = shutdown_slot.lock().ok().and_then(|g| g.clone());
+                if let Some(shutdown) = maybe_shutdown {
+                    shutdown.trigger();
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+                std::process::exit(0);
             }
         }
     });

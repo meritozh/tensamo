@@ -16,6 +16,7 @@ import {
   isServerRunning,
   launchAtLogin,
   refreshHardwareAndModels,
+  shutdownForQuit,
   startServer,
   stopServer,
   toggleLaunchAtLogin,
@@ -134,7 +135,7 @@ function AppShell() {
         {
           label: t("btnQuit"),
           onSelect: () => {
-            stopServer(false);
+            shutdownForQuit();
             Application.quit();
           },
         },
@@ -153,6 +154,7 @@ mount(() => (
     title="Tensamo"
     kind="popup"
     frame="none"
+    transparent={true}
     defaultSize={PANEL_SIZE}
     resizable={false}
     movable={false}

@@ -1,6 +1,8 @@
 import { expect, open, test } from "nsh/test";
 import type { LayoutTreeNode } from "nsh/test";
+import { Engines } from "tensamo-native";
 import { createCustomModelDescriptor, normalizeCustomModelId } from "./src/engines/catalog";
+import { shutdownForQuit } from "./src/store/appStore";
 
 function findNodeByTestId(
   nodes: LayoutTreeNode[],
@@ -269,5 +271,27 @@ test("runs live Measure benchmark over authenticated ephemeral loopback", async 
       await app.press("id:main-action-btn");
       await app.waitFor("text:已停止", { timeout: 10_000 });
     }
+  }
+});
+
+test("shuts down real engine synchronously and clears runtime state", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 396,
+    height: 680,
+    network: "live",
+    storage: TEST_STORAGE,
+  });
+
+  try {
+    await app.press("id:main-action-btn");
+    await app.waitFor("text:就绪", { timeout: 60_000 });
+    expect(Engines.status().pid).toBeGreaterThan(0);
+
+    shutdownForQuit(1500);
+    expect(Engines.status().phase).toBe("stopped");
+    expect(Engines.status().pid).toBe(0);
+  } finally {
+    shutdownForQuit(1500);
   }
 });

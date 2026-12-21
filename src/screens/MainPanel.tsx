@@ -46,6 +46,7 @@ import {
   sendTestPrompt,
   setScreen,
   setWorkloadGoal,
+  shutdownForQuit,
   startServer,
   stopServer,
   supervisor,
@@ -268,7 +269,7 @@ export function MainPanel() {
             accessibilityLabel={t("btnQuit")}
             tooltip={t("btnQuit")}
             onPress={() => {
-              stopServer(false);
+              shutdownForQuit();
               Application.quit();
             }}
           />
