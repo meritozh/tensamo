@@ -7,6 +7,11 @@ cd "$ROOT"
 echo "==> Staging macOS HIG app icon..."
 "$ROOT/scripts/prepare-icon.sh" macos
 
+if [[ -f "$ROOT/engines/tensa-host/Cargo.toml" ]]; then
+  echo "==> Building tensamo-tensa-host..."
+  "$ROOT/scripts/build-engines.sh"
+fi
+
 echo "==> Packaging Tensamo.app with nsh..."
 nsh package --target macos --arch arm64
 

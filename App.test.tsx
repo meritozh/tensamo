@@ -1,7 +1,16 @@
 import { expect, open, test } from "nsh/test";
 import type { LayoutTreeNode } from "nsh/test";
 import { Engines } from "tensamo-native";
-import { createCustomModelDescriptor, normalizeCustomModelId } from "./src/engines/catalog";
+import {
+  buildAutoTuneCandidates,
+  defaultTuningForHardware,
+  estimateMemory,
+} from "./src/engines/advisor";
+import {
+  createCustomModelDescriptor,
+  mergeLocalAndCatalog,
+  normalizeCustomModelId,
+} from "./src/engines/catalog";
 import { shutdownForQuit } from "./src/store/appStore";
 
 function findNodeByTestId(
@@ -212,6 +221,66 @@ test("validates custom owner/repo model input and normalizes HF/ModelScope URLs"
   expect(app.shows("text:请输入有效的 owner/repo 名称，或 Hugging Face / ModelScope 链接")).toBe(
     true,
   );
+});
+
+test("uses streaming PLE by default on 48GB Macs and merges curated Qwen4 metadata", async () => {
+  const merged = mergeLocalAndCatalog([
+    {
+      id: "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+      name: "Qwen4-35B-A3B",
+      owner: "mlx-community",
+      variant: "OQ4E-MTP",
+      format: "mlx",
+      architecture: "qwen4",
+      sizeBytes: 35e9,
+      streamedBytes: 0,
+      nativeContext: 262_144,
+      kvElementsPerToken: 16_384,
+      hasVision: false,
+      hasMtp: true,
+      supportedEngines: ["tensa"],
+      path: "/tmp/qwen4",
+      compatibilityNote: "",
+    },
+  ]);
+  const qwen = merged.find((m) => m.id === "mlx-community/Qwen4-35B-A3B-oQ4e-mtp");
+  expect(qwen).toBeDefined();
+  expect(qwen!.paramsLabel).toBe("35B · 3B active (MoE+PLE)");
+  expect(qwen!.streamedBytes).toBe(10.2e9);
+
+  const hw48 = {
+    chipName: "Apple M5 Pro",
+    appleGpuFamily: 10,
+    metalVersion: "Metal 4",
+    gpuCores: 20,
+    cpuCores: 14,
+    perfCores: 10,
+    effCores: 4,
+    totalMemoryBytes: 48 * 1024 * 1024 * 1024,
+    recommendedWorkingSetBytes: 38.1e9,
+    bandwidthGbps: 307,
+    macosVersion: "26.0",
+    splashSupported: true,
+    tensaSupported: true,
+    hasAne: true,
+    hasInt8Activations: true,
+  };
+  const hw64 = {
+    ...hw48,
+    totalMemoryBytes: 64 * 1024 * 1024 * 1024,
+    recommendedWorkingSetBytes: 48e9,
+  };
+
+  const tuning48 = defaultTuningForHardware(hw48, "tensa", qwen!, "solo");
+  const tuning64 = defaultTuningForHardware(hw64, "tensa", qwen!, "solo");
+  expect(tuning48.tensaPleResident).toBe(false);
+  expect(tuning64.tensaPleResident).toBe(true);
+
+  const est48 = estimateMemory(hw48, "tensa", qwen!, tuning48);
+  expect(est48.totalBytes).toBeLessThan(28e9);
+
+  const cands48 = buildAutoTuneCandidates(hw48, "tensa", qwen!, tuning48);
+  expect(cands48.some((c) => c.tuning.tensaPleResident)).toBe(false);
 });
 
 test("auto-loads model on first request and auto-unloads when idle TTL expires", async () => {

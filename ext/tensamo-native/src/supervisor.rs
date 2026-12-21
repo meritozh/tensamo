@@ -339,12 +339,19 @@ pub fn check_availability() -> EngineAvailability {
     let splash_dir = find_splash_bundle_dir();
 
     let (tensa_ready, tensa_path, tensa_version, tensa_note) = match tensa_bin {
-        Some(p) => (
-            true,
-            p.display().to_string(),
-            "0.1.0 (library host)".to_owned(),
-            "Linked directly against meritozh/tensa (dev) crates.".to_owned(),
-        ),
+        Some(p) => {
+            let note = if is_tensa_host_stale(&p) {
+                "Binary is older than engines/tensa-host/src — run ./scripts/build-engines.sh to rebuild.".to_owned()
+            } else {
+                "Linked directly against meritozh/tensa (dev) crates.".to_owned()
+            };
+            (
+                true,
+                p.display().to_string(),
+                "0.1.0 (library host)".to_owned(),
+                note,
+            )
+        }
         None => (
             false,
             String::new(),
@@ -656,6 +663,12 @@ fn start_real_tensa(
                 .to_owned(),
         );
     };
+
+    if is_tensa_host_stale(&bin) {
+        push_log(
+            "Warning · tensamo-tensa-host binary is older than engines/tensa-host/src — run ./scripts/build-engines.sh to apply latest fixes.",
+        );
+    }
 
     let data_dir = tensamo_data_dir().join("tensa");
     let _ = std::fs::create_dir_all(&data_dir);
@@ -1096,6 +1109,8 @@ fn handle_engine_line(engine: &str, line: &str, gen_id: u64) {
             guard.load_progress = 0.80;
         } else if line.contains("Error ·") || line.starts_with("error:") {
             guard.last_error = line.to_owned();
+        } else if engine == "tensa" && line.contains(" ERROR ") {
+            guard.last_error = line.trim().to_owned();
         }
     }
 
@@ -1246,6 +1261,23 @@ pub fn shutdown_blocking(timeout_ms: u32) -> SupervisorSnapshot {
     }
 
     get_snapshot()
+}
+
+fn is_tensa_host_stale(bin: &Path) -> bool {
+    let Ok(bin_mtime) = std::fs::metadata(bin).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sources = [
+        manifest_root.join("engines/tensa-host/Cargo.toml"),
+        manifest_root.join("engines/tensa-host/src/main.rs"),
+        manifest_root.join("engines/tensa-host/src/hub.rs"),
+    ];
+    sources.iter().any(|src| {
+        std::fs::metadata(src)
+            .and_then(|m| m.modified())
+            .is_ok_and(|src_mtime| src_mtime > bin_mtime)
+    })
 }
 
 fn find_tensa_host_binary() -> Option<PathBuf> {

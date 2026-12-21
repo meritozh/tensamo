@@ -382,7 +382,7 @@ export function MainPanel() {
             </View>
           </If>
 
-          <If when={phase() === "error" && sup().lastError}>
+          <If when={sup().lastError}>
             <View class="rounded-md bg-danger-soft px-2.5 py-2 gap-1">
               <Text class="text-[11px] font-mono text-danger">{sup().lastError}</Text>
             </View>

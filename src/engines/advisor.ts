@@ -113,9 +113,9 @@ export function defaultTuningForHardware(
     goal === "solo" ? 3 : goal === "throughput" ? 2 : 2;
   const tensaDenseBits: TuningConfig["tensaDenseBits"] =
     goal === "solo" || !generousRam ? "4" : "native";
-  // On 48 GB Mac, Qwen4 PLE table is ~10-11 GB; keep resident only when memory allows and goal is solo speed.
+  // Qwen4 PLE table is ~10-11 GB; keep resident only on >=64 GB Macs (matching Tensa Balanced/Fast/Compact defaults).
   const tensaPleResident =
-    model.hasPle && generousRam && goal === "solo" && model.sizeBytes <= 32e9;
+    model.hasPle && ramGb >= 64 && goal === "solo" && model.sizeBytes <= 40e9;
 
   // Splash optimal flags for Apple Silicon (Apple9 = M3/M4, Apple10 = M5+)
   const splashKvFormat: TuningConfig["splashKvFormat"] =
@@ -431,18 +431,31 @@ export function buildAutoTuneCandidates(
           tensaPleResident: false,
         },
       },
-      {
-        id: "tensa-ple-k3",
-        label: zh ? "常驻 PLE · MTP K=3 + 4b" : "PLE Resident · MTP K=3 + 4b",
-        tuning: {
-          ...base,
-          tensaProfile: "fast",
-          tensaMtp: true,
-          tensaMtpDepth: 3,
-          tensaDenseBits: "4",
-          tensaPleResident: ramGb >= 46,
-        },
-      },
+      ramGb >= 64
+        ? {
+            id: "tensa-ple-k3",
+            label: zh ? "常驻 PLE · MTP K=3 + 4b" : "PLE Resident · MTP K=3 + 4b",
+            tuning: {
+              ...base,
+              tensaProfile: "fast",
+              tensaMtp: true,
+              tensaMtpDepth: 3,
+              tensaDenseBits: "4",
+              tensaPleResident: true,
+            },
+          }
+        : {
+            id: "tensa-compact-k2",
+            label: zh ? "紧凑省内存 · MTP K=2 + 4b" : "Compact · MTP K=2 + 4b",
+            tuning: {
+              ...base,
+              tensaProfile: "compact",
+              tensaMtp: true,
+              tensaMtpDepth: 2,
+              tensaDenseBits: "4",
+              tensaPleResident: false,
+            },
+          },
     ];
     return list;
   }

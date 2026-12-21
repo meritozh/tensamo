@@ -326,36 +326,59 @@ export function mergeLocalAndCatalog(
   // Put discovered local models first so the user sees what is already on their Mac immediately.
   for (const lm of localModels) {
     seen.add(lm.id);
+    const curated = CURATED_MODELS.find((cm) => cm.id === lm.id);
     const engines = lm.supportedEngines.filter(
       (e): e is EngineId => e === "tensa" || e === "splash",
     );
     const lower = lm.id.toLowerCase();
-    const isMoe = lower.includes("a3b") || lower.includes("moe");
+    const isMoe = curated ? curated.isMoe : lower.includes("a3b") || lower.includes("moe");
+    const hasPle = curated ? curated.hasPle : lower.includes("qwen4");
     const estB = Math.max(2, Math.round((lm.sizeBytes / 1e9) * 1.65));
+    const nativeContext = lm.nativeContext || curated?.nativeContext || 131_072;
     out.push({
       id: lm.id,
-      name: lm.name,
-      owner: lm.owner,
-      variant: lm.variant,
-      format: lm.format === "mlx" || lm.format === "gguf" ? lm.format : "unknown",
-      architecture: lm.architecture,
-      paramsLabel: lower.includes("e4b")
-        ? "E4B (4B effective · MLX 4-bit)"
-        : `${estB}B (${lm.variant})`,
-      totalParamsB: lower.includes("e4b") ? 8 : estB,
-      activeParamsB: lower.includes("e4b") ? 4 : isMoe ? 3.2 : estB,
+      name: curated ? curated.name : lm.name,
+      owner: lm.owner || curated?.owner || "",
+      variant: curated ? curated.variant : lm.variant,
+      format:
+        lm.format === "mlx" || lm.format === "gguf"
+          ? lm.format
+          : curated?.format ?? "unknown",
+      architecture: lm.architecture || curated?.architecture || "custom",
+      paramsLabel: curated
+        ? curated.paramsLabel
+        : lower.includes("e4b")
+          ? "E4B (4B effective · MLX 4-bit)"
+          : `${estB}B (${lm.variant})`,
+      totalParamsB: curated ? curated.totalParamsB : lower.includes("e4b") ? 8 : estB,
+      activeParamsB: curated
+        ? curated.activeParamsB
+        : lower.includes("e4b")
+          ? 4
+          : isMoe
+            ? 3.2
+            : estB,
       isMoe,
-      sizeBytes: lm.sizeBytes,
-      streamedBytes: lm.streamedBytes,
-      visionBytes: lm.hasVision ? 0.6e9 : 0,
-      draftBytes: 0.9e9,
-      nativeContext: lm.nativeContext || 131_072,
-      maxContext: Math.max(lm.nativeContext || 131_072, 262_144),
-      kvElementsPerToken: lm.kvElementsPerToken || 32_768,
-      hasVision: lm.hasVision,
-      hasMtp: lm.hasMtp,
-      hasPle: lower.includes("qwen4"),
-      supportedEngines: engines,
+      sizeBytes: lm.sizeBytes > 0 ? lm.sizeBytes : curated?.sizeBytes ?? 0,
+      streamedBytes:
+        lm.streamedBytes > 0
+          ? lm.streamedBytes
+          : curated
+            ? curated.streamedBytes
+            : hasPle
+              ? Math.round(lm.sizeBytes * 0.3)
+              : 0,
+      visionBytes: curated ? curated.visionBytes : lm.hasVision ? 0.6e9 : 0,
+      draftBytes: curated ? curated.draftBytes : 0.9e9,
+      nativeContext,
+      maxContext: curated
+        ? Math.max(lm.nativeContext || 0, curated.maxContext)
+        : Math.max(nativeContext, 262_144),
+      kvElementsPerToken: curated ? curated.kvElementsPerToken : lm.kvElementsPerToken || 32_768,
+      hasVision: curated ? curated.hasVision : lm.hasVision,
+      hasMtp: curated ? lm.hasMtp || curated.hasMtp : lm.hasMtp,
+      hasPle,
+      supportedEngines: engines.length > 0 ? engines : curated?.supportedEngines ?? [],
       isLocal: true,
       localPath: lm.path,
       compatibilityNote: lm.compatibilityNote || undefined,

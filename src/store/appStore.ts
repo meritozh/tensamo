@@ -212,6 +212,7 @@ let lastCompletedCount = 0;
 let lastActivityAtMs = Date.now();
 let lastObservedDecodeTps = 0;
 let lastObservedTtftMs = 0;
+let lastLoadError = "";
 
 // --- Exported read accessors ---
 export const currentScreen = () => screenSig();
@@ -423,6 +424,7 @@ async function loadPersistedState() {
         customModels: string[];
         goal: WorkloadGoal;
         tuning: TuningConfig;
+        tuningSchemaVersion: number;
         lazyLoad: boolean;
         autoUnload: boolean;
         ttlSeconds: number;
@@ -457,6 +459,14 @@ async function loadPersistedState() {
       }
       if (saved.goal) goalSig.set(saved.goal);
       if (saved.tuning) tuningSig.set({ ...tuningSig(), ...saved.tuning });
+      if (
+        (saved.tuningSchemaVersion ?? 1) < 2 &&
+        hardwareSig().totalMemoryBytes / 1e9 < 64 &&
+        tuningSig().tensaPleResident
+      ) {
+        tuningSig.update((cur) => ({ ...cur, tensaPleResident: false }));
+        needsPersistMigration = true;
+      }
       if (typeof saved.lazyLoad === "boolean") lazyLoadSig.set(saved.lazyLoad);
       if (typeof saved.autoUnload === "boolean") autoUnloadSig.set(saved.autoUnload);
       if (typeof saved.ttlSeconds === "number" && saved.ttlSeconds >= 1) {
@@ -536,6 +546,7 @@ function persistSettings() {
     customModels: customModelIdsSig(),
     goal: goalSig(),
     tuning: tuningSig(),
+    tuningSchemaVersion: 2,
     lazyLoad: lazyLoadSig(),
     autoUnload: autoUnloadSig(),
     ttlSeconds: ttlSecondsSig(),
@@ -841,6 +852,7 @@ export function startServer(
     lastCompletedCount = 0;
     lastObservedDecodeTps = 0;
     lastObservedTtftMs = 0;
+    lastLoadError = "";
     settingsDirtySig.set(false);
     refreshLogs();
     return true;
@@ -860,6 +872,7 @@ export function stopServer(force = false) {
     lastCompletedCount = 0;
     lastObservedDecodeTps = 0;
     lastObservedTtftMs = 0;
+    lastLoadError = "";
     settingsDirtySig.set(false);
     refreshLogs();
     try {
@@ -877,6 +890,7 @@ export function shutdownForQuit(timeoutMs = 1500) {
   lastCompletedCount = 0;
   lastObservedDecodeTps = 0;
   lastObservedTtftMs = 0;
+  lastLoadError = "";
   settingsDirtySig.set(false);
 }
 
@@ -933,10 +947,19 @@ export async function loadWeights() {
     }
     if (!res.ok) {
       const body = await res.text().catch(() => "");
-      showNotice(`Load failed: HTTP ${res.status}${body ? ` · ${body.slice(0, 120)}` : ""}`);
+      const msg = `Load failed: HTTP ${res.status}${body ? ` · ${body.slice(0, 120)}` : ""}`;
+      lastLoadError = msg;
+      supervisorSig.update((s) => ({ ...s, lastError: msg }));
+      showNotice(msg);
+    } else {
+      lastLoadError = "";
+      supervisorSig.update((s) => (s.lastError ? { ...s, lastError: "" } : s));
     }
   } catch (e) {
-    showNotice(String(e));
+    const msg = e instanceof Error ? e.message : String(e);
+    lastLoadError = msg;
+    supervisorSig.update((s) => ({ ...s, lastError: msg }));
+    showNotice(msg);
   } finally {
     metricsSig.update((m) => ({ ...m, restoring: false }));
     await pollTick();
@@ -1192,7 +1215,11 @@ async function pollTick() {
   let sup: SupervisorSnapshot;
   try {
     sup = Engines.status();
-    supervisorSig.set(sup);
+    supervisorSig.set(
+      sup.phase === "ready" && !sup.lastError && lastLoadError
+        ? { ...sup, lastError: lastLoadError }
+        : sup,
+    );
   } catch {
     return;
   }
@@ -1249,6 +1276,10 @@ async function pollTick() {
         rt.loadedModels ?? rt.loaded_models ?? (model?.state === "ready" ? 1 : 0);
       const restoring = model?.state === "loading" || Boolean(rt.restoring);
       const released = model ? model.state === "unloaded" : loadedCount === 0;
+      if (!released && !restoring && (lastLoadError || supervisorSig().lastError)) {
+        lastLoadError = "";
+        supervisorSig.update((s) => (s.lastError ? { ...s, lastError: "" } : s));
+      }
       const active = Math.max(
         prom.qwen4_in_flight_requests ?? 0,
         model?.activeLeases ?? 0,
