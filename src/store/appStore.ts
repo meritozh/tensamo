@@ -784,10 +784,15 @@ export async function uninstallMagpiePlugin() {
 }
 
 // --- Engine lifecycle ---
-export function startServer(overrideTuning?: TuningConfig, syncOverride?: boolean): boolean {
+export function startServer(
+  overrideTuning?: TuningConfig,
+  syncOverride?: boolean,
+  lazyLoadOverride?: boolean,
+): boolean {
   const model = selectedModel();
   const tuning = overrideTuning ?? tuningSig();
   const eng = engineSig();
+  const lazy = lazyLoadOverride ?? lazyLoadSig();
   const effectiveContext = recommendation().active.memory.effectiveContext;
 
   try {
@@ -802,7 +807,7 @@ export function startServer(overrideTuning?: TuningConfig, syncOverride?: boolea
       maxContext: tuning.maxContext,
       effectiveContext,
       idleReleaseS: effectiveTtlSeconds(),
-      lazyLoad: lazyLoadSig(),
+      lazyLoad: lazy,
       noVision: tuning.noVision,
       offline: offlineSig(),
       downloadSource: downloadSourceSig(),
@@ -830,7 +835,7 @@ export function startServer(overrideTuning?: TuningConfig, syncOverride?: boolea
     lastActivityAtMs = Date.now();
     metricsSig.set({
       ...EMPTY_METRICS,
-      released: lazyLoadSig(),
+      released: lazy,
       memoryBudgetBytes: hardwareSig().recommendedWorkingSetBytes,
     });
     lastCompletedCount = 0;
@@ -875,10 +880,10 @@ export function shutdownForQuit(timeoutMs = 1500) {
   settingsDirtySig.set(false);
 }
 
-export async function restartServer() {
-  stopServer(false);
-  await delay(180);
-  startServer();
+export async function restartServer(overrideTuning?: TuningConfig, syncOverride?: boolean) {
+  shutdownForQuit(2000);
+  await delay(60);
+  startServer(overrideTuning, syncOverride);
 }
 
 export async function unloadWeights() {
@@ -888,11 +893,15 @@ export async function unloadWeights() {
       ? `${internalBaseUrl()}/v1/runtime/models/unload`
       : `${internalBaseUrl()}/v1/memory/release`;
   try {
-    await fetch(url, {
+    const res = await fetch(url, {
       method: "POST",
       headers: internalHeaders(true),
       body: sup.engine === "tensa" ? JSON.stringify({ all: true }) : "{}",
     });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      showNotice(`Unload failed: HTTP ${res.status}${body ? ` · ${body.slice(0, 120)}` : ""}`);
+    }
     await pollTick();
   } catch (e) {
     showNotice(String(e));
@@ -901,23 +910,36 @@ export async function unloadWeights() {
 
 export async function loadWeights() {
   const sup = supervisorSig();
+  const ttl = effectiveTtlSeconds();
+  metricsSig.update((m) => ({ ...m, restoring: true }));
   try {
+    let res: Response;
     if (sup.engine === "tensa") {
-      await fetch(`${internalBaseUrl()}/v1/runtime/models/load`, {
+      res = await fetch(`${internalBaseUrl()}/v1/runtime/models/load`, {
         method: "POST",
         headers: internalHeaders(true),
-        body: JSON.stringify({ modelId: sup.modelId }),
+        body: JSON.stringify({
+          modelId: sup.modelId,
+          pin: ttl === 0,
+          ...(ttl > 0 ? { keepAliveS: ttl } : {}),
+        }),
       });
     } else {
-      await fetch(`${internalBaseUrl()}/v1/completions`, {
+      res = await fetch(`${internalBaseUrl()}/v1/completions`, {
         method: "POST",
         headers: internalHeaders(true),
         body: JSON.stringify({ model: sup.modelId, prompt: "a", max_tokens: 1 }),
       });
     }
-    await pollTick();
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      showNotice(`Load failed: HTTP ${res.status}${body ? ` · ${body.slice(0, 120)}` : ""}`);
+    }
   } catch (e) {
     showNotice(String(e));
+  } finally {
+    metricsSig.update((m) => ({ ...m, restoring: false }));
+    await pollTick();
   }
 }
 
@@ -1009,10 +1031,13 @@ export async function runMeasureBenchmark() {
 
   try {
     if (!isServerRunning()) {
-      const ok = startServer(tuning);
+      const ok = startServer(tuning, undefined, false);
       if (!ok) throw new Error("Failed to start engine");
     }
     await waitUntilReady(180_000);
+    if (metricsSig().released) {
+      await loadWeights();
+    }
 
     const token = Engines.internalToken() || null;
     const res = await runHttpBenchmark(
@@ -1062,7 +1087,9 @@ export async function runAutoTuneSweep() {
   const eng = engineSig();
   const model = selectedModel();
   const hw = hardwareSig();
-  const candidates = buildAutoTuneCandidates(hw, eng, model, tuningSig());
+  const wasRunning = isServerRunning();
+  const prevTuning = { ...tuningSig() };
+  const candidates = buildAutoTuneCandidates(hw, eng, model, prevTuning);
 
   benchSig.update((b) => ({
     ...b,
@@ -1074,21 +1101,26 @@ export async function runAutoTuneSweep() {
   }));
 
   const measured: BenchmarkMeasurement[] = [];
+  let lastErr = "";
 
-  try {
-    for (let i = 0; i < candidates.length; i++) {
-      const cand = candidates[i];
-      benchSig.update((b) => ({
-        ...b,
-        step: i + 1,
-        currentLabel: cand.label,
-      }));
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i];
+    benchSig.update((b) => ({
+      ...b,
+      step: i + 1,
+      currentLabel: cand.label,
+    }));
 
-      // Pause Magpie updates during intermediate sweep candidates; sync only the final winner!
-      stopServer(false);
-      await delay(140);
-      const ok = startServer(cand.tuning, false);
-      if (!ok) continue;
+    try {
+      // Synchronously stop the previous engine so GPU memory is fully reclaimed before spawning the next.
+      // Pause Magpie updates during intermediate probes; preload weights so cold load time doesn't skew scores.
+      shutdownForQuit(2000);
+      await delay(60);
+      const ok = startServer(cand.tuning, false, false);
+      if (!ok) {
+        lastErr = "Failed to start engine";
+        continue;
+      }
       await waitUntilReady(180_000);
 
       const token = Engines.internalToken() || null;
@@ -1115,10 +1147,13 @@ export async function runAutoTuneSweep() {
         score: scoreMeasurement(res, goalSig()),
         measuredAtMs: Date.now(),
       });
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
     }
+  }
 
+  if (measured.length > 0) {
     measured.sort((a, b) => b.score - a.score);
-
     benchSig.update((b) => {
       const others = b.results.filter((r) => r.modelId !== model.id || r.engine !== eng);
       const next = [...measured, ...others].slice(0, 24);
@@ -1126,18 +1161,24 @@ export async function runAutoTuneSweep() {
       return { ...b, running: false, currentLabel: "", results: next };
     });
 
-    if (measured[0]) {
-      tuningSig.set({ ...measured[0].tuning });
-      persistSettings();
-      stopServer(false);
-      await delay(120);
-      startServer(measured[0].tuning, magpieAutoSyncSig());
-      showNotice(t("noticeAppliedBest", { decode: measured[0].decodeTps.toFixed(1) }));
+    const winner = measured[0];
+    tuningSig.set({ ...winner.tuning });
+    persistSettings();
+    shutdownForQuit(2000);
+    await delay(60);
+    startServer(winner.tuning, magpieAutoSyncSig());
+    showNotice(t("noticeAppliedBest", { decode: winner.decodeTps.toFixed(1) }));
+  } else {
+    const errText = lastErr || "Auto-Tune failed";
+    benchSig.update((b) => ({ ...b, running: false, currentLabel: "", error: errText }));
+    shutdownForQuit(2000);
+    if (wasRunning) {
+      await delay(60);
+      startServer(prevTuning, magpieAutoSyncSig());
+      showNotice(t("noticeAutoTuneRestored", { error: errText }));
+    } else {
+      showNotice(errText);
     }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    benchSig.update((b) => ({ ...b, running: false, error: msg }));
-    showNotice(msg);
   }
 }
 
@@ -1403,6 +1444,7 @@ async function waitUntilReady(timeoutMs: number): Promise<void> {
     }
     await delay(120);
   }
+  throw new Error("Timed out waiting for engine to become ready");
 }
 
 function delay(ms: number): Promise<void> {

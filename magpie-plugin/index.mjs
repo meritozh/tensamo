@@ -136,7 +136,10 @@ function buildModelEntry(runtime) {
       url: PLACEHOLDER_OPENAI_URL,
       npm: "@ai-sdk/openai-compatible",
     },
-    also: runtime.engine === "splash" ? ["@ai-sdk/anthropic", "@ai-sdk/openai"] : ["@ai-sdk/anthropic"],
+    also:
+      runtime.engine === "splash" || String(model.id).toLowerCase().includes("qwen4")
+        ? ["@ai-sdk/anthropic", "@ai-sdk/openai"]
+        : ["@ai-sdk/anthropic"],
     cost: {
       input: 0,
       output: 0,

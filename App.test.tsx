@@ -235,7 +235,7 @@ test("auto-loads model on first request and auto-unloads when idle TTL expires",
     // 1. Starts in 0 GB standby (auto-load ready)
     await app.press("id:main-action-btn");
     await app.waitFor("text:待命 · 收到请求时自动加载", { timeout: 15_000 });
-    expect(app.shows("text:已卸载")).toBe(true);
+    expect(app.shows("text:待命")).toBe(true);
     expect(app.shows("text:0 GB")).toBe(true);
 
     // 2. Sending a prompt triggers automatic on-demand Metal weight load & real inference
@@ -243,7 +243,7 @@ test("auto-loads model on first request and auto-unloads when idle TTL expires",
     await app.waitFor("text:就绪", { timeout: 60_000 });
 
     // 3. After 3s idle TTL expires, tensa-runtime's watchdog (5s sweep) unloads weights back to 0 GB
-    await app.waitFor("text:已卸载", { timeout: 25_000 });
+    await app.waitFor("text:待命", { timeout: 25_000 });
     expect(app.shows("text:0 GB")).toBe(true);
   } finally {
     if (app.shows("text:停止")) {
@@ -291,6 +291,28 @@ test("shuts down real engine synchronously and clears runtime state", async () =
     shutdownForQuit(1500);
     expect(Engines.status().phase).toBe("stopped");
     expect(Engines.status().pid).toBe(0);
+  } finally {
+    shutdownForQuit(1500);
+  }
+});
+
+test("auto-tune sweeps candidates and automatically restarts the engine with the winner", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 396,
+    height: 680,
+    network: "live",
+    storage: TEST_STORAGE,
+  });
+
+  try {
+    await app.press("id:autotune-btn");
+    await app.waitFor("text:本机实测结果", { timeout: 120_000 });
+    await app.waitUntil(
+      () => Engines.status().phase === "ready" && Engines.status().pid > 0,
+      { timeout: 60_000 },
+    );
+    expect(app.shows("text:最快")).toBe(true);
   } finally {
     shutdownForQuit(1500);
   }

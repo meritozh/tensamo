@@ -89,7 +89,7 @@ export function MainPanel() {
       case "restoring":
         return { label: t("phaseRestoring"), tone: "warning" };
       case "released":
-        return { label: t("phaseReleased"), tone: "neutral" };
+        return { label: t("phaseReleased"), tone: "info" };
       case "stopping":
         return { label: t("phaseStopping"), tone: "neutral" };
       case "error":

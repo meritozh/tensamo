@@ -363,7 +363,10 @@ fn qwen4_config(
         cfg.mtp_draft_depth = depth;
     }
     if let Some(profile) = &args.profile {
-        cfg.profile = Some(profile.parse().map_err(|e| anyhow::anyhow!("--profile {profile}: {e}"))?);
+        let parsed = profile
+            .parse()
+            .map_err(|e| anyhow::anyhow!("--profile {profile}: {e}"))?;
+        cfg.apply_profile(parsed);
     }
     if let Some(bits) = &args.dense_bits {
         cfg.dense_bits = bits.parse().map_err(|e| anyhow::anyhow!("--dense-bits {bits}: {e}"))?;
@@ -371,6 +374,7 @@ fn qwen4_config(
     if let Some(resident) = args.ple_resident {
         cfg.ple_resident = resident.get();
     }
+    register_model_aliases(&mut cfg, &args.model_id);
     if let Some(n) = args.max_concurrency {
         cfg.max_concurrency = n.max(1);
     }
@@ -383,6 +387,38 @@ fn qwen4_config(
         }
     }
     Ok(cfg)
+}
+
+/// Registers the served Hub repo ID (and common variants) in `cfg.aliases` so callers using
+/// the raw model ID or `tensamo/<model_id>` slug resolve cleanly instead of hitting HTTP 404.
+fn register_model_aliases(cfg: &mut qwen4_rs_core::ServerConfig, model_id: &str) {
+    let Some(base_alias) = cfg
+        .aliases
+        .get("qwen4-35b-a3b")
+        .or_else(|| cfg.aliases.values().next())
+        .cloned()
+    else {
+        return;
+    };
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut keys = vec![
+        trimmed.to_owned(),
+        trimmed.to_ascii_lowercase(),
+        format!("tensamo/{trimmed}"),
+        format!("tensamo/{}", trimmed.to_ascii_lowercase()),
+    ];
+    if let Some((_, repo)) = trimmed.rsplit_once('/')
+        && !repo.is_empty()
+    {
+        keys.push(repo.to_owned());
+        keys.push(repo.to_ascii_lowercase());
+    }
+    for key in keys {
+        cfg.aliases.entry(key).or_insert_with(|| base_alias.clone());
+    }
 }
 
 /// Detects the text model family from the local Hugging Face config.
@@ -456,7 +492,7 @@ fn register_qwen4(
             capabilities: vec![tensa_runtime::ModelCapability::Chat],
             estimated_bytes: 20 * GIB,
             source_path: Some(model_dir.to_path_buf()),
-            default_keep_alive_s: Some(args.keep_alive_s),
+            default_keep_alive_s: None,
         },
         loader,
     );
@@ -501,4 +537,47 @@ fn watch_parent(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qwen4_config_registers_model_id_aliases() {
+        let model_id = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp";
+        let args = ServeArgs {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            model_dir: None,
+            model_id: model_id.to_owned(),
+            hf_endpoint: None,
+            offline: true,
+            memory_budget_gib: None,
+            keep_alive_s: 0,
+            preload: false,
+            data_dir: PathBuf::from("/tmp/tensamo-test"),
+            mtp: None,
+            mtp_depth: None,
+            profile: Some("fast".to_owned()),
+            dense_bits: Some("4".to_owned()),
+            ple_resident: Some(OnOff::Off),
+            max_concurrency: None,
+            max_context: None,
+            parent_pid: None,
+        };
+        let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let cfg = qwen4_config(
+            &args,
+            Path::new("/tmp/model"),
+            Path::new("/tmp/model/tokenizer.json"),
+            None,
+            addr,
+        )
+        .expect("qwen4_config");
+        assert!(cfg.resolve_alias(model_id).is_some());
+        assert!(cfg.resolve_alias(&format!("tensamo/{model_id}")).is_some());
+        assert!(cfg.resolve_alias("Qwen4-35B-A3B-oQ4e-mtp").is_some());
+        assert!(cfg.resolve_alias("qwen4-35b-a3b").is_some());
+        assert!(!cfg.ple_resident);
+    }
 }

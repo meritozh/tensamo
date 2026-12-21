@@ -103,6 +103,27 @@ describe("magpie-plugin-tensamo", () => {
     expect(g.tag).toBe("Tensa · Local");
     expect(g.tag.length).toBeLessThanOrEqual(16);
 
+    // Live Tensa (Qwen4 advertises Responses API too)
+    writeRuntime({
+      version: 1,
+      status: "ready",
+      engine: "tensa",
+      enginePid: process.pid,
+      baseUrl: "http://127.0.0.1:45678",
+      token: "sk-live-qwen",
+      model: {
+        id: "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+        name: "Qwen4-35B-A3B",
+        context: 131072,
+        hasVision: false,
+        reasoning: true,
+      },
+    });
+    const tensaQwenModels = await plugin.provider.models();
+    const qwenTensa = tensaQwenModels["mlx-community/Qwen4-35B-A3B-oQ4e-mtp"];
+    expect(qwenTensa).toBeDefined();
+    expect(qwenTensa.also).toEqual(["@ai-sdk/anthropic", "@ai-sdk/openai"]);
+
     // Live Splash
     writeRuntime({
       version: 1,
