@@ -8,7 +8,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Read},
     net::TcpListener,
-    os::unix::process::CommandExt,
+    os::unix::process::{CommandExt, ExitStatusExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -1002,7 +1002,7 @@ fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<()
         let status = child.wait();
         let _ = ACTIVE_PGID.compare_exchange(pid as i32, 0, Ordering::SeqCst, Ordering::SeqCst);
         untrack_pgid(pid as i32);
-        let should_mark_offline = {
+        let (should_mark_offline, exit_err) = {
             let mut guard = state().lock().unwrap();
             if guard.generation != gen_id {
                 return;
@@ -1010,18 +1010,32 @@ fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<()
             guard.backend = ActiveBackend::None;
             guard.magpie_synced = false;
             guard.magpie_model_slug.clear();
+            let mut exit_err = None;
             if guard.stop_requested {
                 guard.phase = "stopped".to_owned();
                 guard.load_stage.clear();
             } else {
-                let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+                let exit_status = status.ok();
+                let code = exit_status.and_then(|s| s.code());
+                let sig = exit_status.and_then(|s| s.signal());
+                let msg = if sig == Some(libc::SIGKILL) {
+                    "Engine killed by macOS (SIGKILL — likely out of memory). Try Tensa compact profile or switch engine to Splash.".to_owned()
+                } else if let Some(sig) = sig {
+                    format!("Engine terminated by signal {sig}")
+                } else {
+                    format!("Engine exited with code {}", code.unwrap_or(-1))
+                };
                 guard.phase = "error".to_owned();
                 if guard.last_error.is_empty() {
-                    guard.last_error = format!("Engine exited with code {code}");
+                    guard.last_error = msg.clone();
                 }
+                exit_err = Some(msg);
             }
-            guard.sync_magpie
+            (guard.sync_magpie, exit_err)
         };
+        if let Some(msg) = exit_err {
+            push_log(&format!("Error · {msg}"));
+        }
         if should_mark_offline {
             let _ = magpie::write_runtime_stopped();
             let st = magpie::probe_status("", false);

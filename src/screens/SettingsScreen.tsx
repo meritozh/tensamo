@@ -6,6 +6,8 @@ import {
   Card,
   IconButton,
   Input,
+  MOTION,
+  SPRING,
   SegmentedBar,
   SegmentedControl,
   Select,
@@ -19,6 +21,7 @@ import {
   customMirrorUrl,
   downloadSource,
   engineAvailability,
+  hardware,
   installMagpiePlugin,
   isServerRunning,
   launchAtLogin,
@@ -165,7 +168,7 @@ export function SettingsScreen() {
       <Scroll class="flex-1" contentClass="p-2.5 gap-2.5">
         {/* Restart needed banner */}
         <If when={settingsDirty() && isServerRunning()}>
-          <View class="flex-row items-center justify-between gap-2 rounded-(--radius-control) bg-warning-soft border border-warning/40 px-2.5 py-2">
+          <View class="flex-row items-center justify-between gap-2 rounded-(--radius-control) bg-warning-soft border border-warning/40 px-2.5 py-2 transition-colors duration-200 motion-reduce:transition-none">
             <Text class="flex-1 text-[11px] font-medium text-warning">
               {t("setRestartBanner")}
             </Text>
@@ -185,8 +188,9 @@ export function SettingsScreen() {
               testID="pick-engine-splash"
               accessibilityLabel="Select Splash"
               onPress={() => selectEngine("splash")}
-              class="rounded-(--radius-control) border border-border p-2.5 gap-1 hover:bg-secondary"
+              class={`rounded-(--radius-control) border border-border p-2.5 gap-1 hover:bg-secondary ${MOTION.subtlePressClass}`}
               classList={{ "border-primary bg-secondary/70": activeEngine() === "splash" }}
+              style={{ transitionTimingFunction: SPRING.snappy }}
             >
               <View class="flex-row items-center justify-between">
                 <Text class="text-[12px] font-semibold text-foreground">
@@ -207,8 +211,9 @@ export function SettingsScreen() {
               testID="pick-engine-tensa"
               accessibilityLabel="Select Tensa"
               onPress={() => selectEngine("tensa")}
-              class="rounded-(--radius-control) border border-border p-2.5 gap-1 hover:bg-secondary"
+              class={`rounded-(--radius-control) border border-border p-2.5 gap-1 hover:bg-secondary ${MOTION.subtlePressClass}`}
               classList={{ "border-primary bg-secondary/70": activeEngine() === "tensa" }}
+              style={{ transitionTimingFunction: SPRING.snappy }}
             >
               <View class="flex-row items-center justify-between">
                 <Text class="text-[12px] font-semibold text-foreground">
@@ -287,11 +292,16 @@ export function SettingsScreen() {
                       { value: "native", label: "native" },
                       { value: "compact", label: "compact" },
                     ]}
-                    onChange={(v) =>
+                    onChange={(v) => {
+                      const profile = v as "fast" | "balanced" | "native" | "compact";
+                      const ramGb = hardware().totalMemoryBytes / 1e9;
                       updateTuning({
-                        tensaProfile: v as "fast" | "balanced" | "native" | "compact",
-                      })
-                    }
+                        tensaProfile: profile,
+                        tensaDenseBits:
+                          profile === "native" ? "native" : profile === "balanced" ? "6" : "4",
+                        tensaPleResident: profile === "native" && ramGb >= 64,
+                      });
+                    }}
                   />
                 </View>
               </View>

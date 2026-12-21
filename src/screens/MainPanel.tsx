@@ -8,6 +8,8 @@ import {
   Icon,
   IconButton,
   Input,
+  MOTION,
+  SPRING,
   SegmentedBar,
   SegmentedControl,
   Select,
@@ -187,11 +189,11 @@ export function MainPanel() {
     return "normal" as const;
   };
 
-  const goalOptions = (): { value: WorkloadGoal; label: string }[] => [
-    { value: "solo", label: t("goalSolo") },
-    { value: "balanced", label: t("goalBalanced") },
-    { value: "context", label: t("goalContext") },
-    { value: "throughput", label: t("goalThroughput") },
+  const goalOptions = (): { value: WorkloadGoal; label: string; testID: string }[] => [
+    { value: "solo", label: t("goalSolo"), testID: "goal-solo" },
+    { value: "balanced", label: t("goalBalanced"), testID: "goal-balanced" },
+    { value: "context", label: t("goalContext"), testID: "goal-context" },
+    { value: "throughput", label: t("goalThroughput"), testID: "goal-throughput" },
   ];
 
   const mainAction = () => {
@@ -236,7 +238,8 @@ export function MainPanel() {
             testID="locale-toggle"
             accessibilityLabel="Toggle language"
             onPress={() => toggleLocale()}
-            class="h-7 px-1.5 items-center justify-center rounded-md hover:bg-secondary"
+            class={`h-7 px-1.5 items-center justify-center rounded-md hover:bg-secondary ${MOTION.pressClass}`}
+            style={{ transitionTimingFunction: SPRING.snappy }}
           >
             <Text class="text-[10.5px] font-semibold text-muted-foreground">
               {resolvedLocale() === "zh-Hans" ? "EN" : "中"}
@@ -307,7 +310,16 @@ export function MainPanel() {
                 onChange={(v) => selectEngine(v as EngineId)}
               />
             </View>
-            <Badge label={phaseMeta().label} tone={phaseMeta().tone} dot />
+            <Badge
+              label={phaseMeta().label}
+              tone={phaseMeta().tone}
+              dot
+              pulse={
+                phase() === "loading" ||
+                phase() === "restoring" ||
+                phase() === "generating"
+              }
+            />
           </View>
 
           <View class="gap-1.5">
@@ -345,7 +357,7 @@ export function MainPanel() {
                 {`${selectedModel().owner} · ${selectedModel().paramsLabel}`}
               </Text>
               <Text
-                class="shrink-0 text-[10.5px] font-medium tabular-nums"
+                class="shrink-0 text-[10.5px] font-medium tabular-nums transition-colors duration-200 motion-reduce:transition-none"
                 classList={{
                   "text-success": memFitNote().tone === "success",
                   "text-warning": memFitNote().tone === "warning",
@@ -376,7 +388,7 @@ export function MainPanel() {
                 value={Math.round(sup().loadProgress * 100)}
                 accessibilityLabel="Loading model"
                 trackClass="h-1.5 overflow-hidden rounded-full bg-muted"
-                indicatorClass="h-full rounded-full bg-primary"
+                indicatorClass="h-full rounded-full bg-primary transition-all duration-300 motion-reduce:transition-none"
               />
               <Text class="truncate text-[10.5px] text-muted-foreground">{sup().loadStage}</Text>
             </View>
@@ -394,7 +406,8 @@ export function MainPanel() {
               testID="copy-magpie-slug"
               accessibilityLabel={t("btnCopy")}
               onPress={() => copyMagpieModelSlug()}
-              class="h-8 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-(--radius-control) bg-secondary px-2.5 hover:bg-accent"
+              class={`h-8 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-(--radius-control) bg-secondary px-2.5 hover:bg-accent ${MOTION.pressClass}`}
+              style={{ transitionTimingFunction: SPRING.snappy }}
             >
               <View class="shrink-0">
                 <Icon name="globe" size="xs" tone="muted" />
@@ -411,7 +424,8 @@ export function MainPanel() {
               testID="context-chip"
               accessibilityLabel={t("contextLabel")}
               onPress={() => setScreen("settings")}
-              class="h-8 shrink-0 items-center justify-center rounded-(--radius-control) bg-secondary px-2 hover:bg-accent"
+              class={`h-8 shrink-0 items-center justify-center rounded-(--radius-control) bg-secondary px-2 hover:bg-accent ${MOTION.pressClass}`}
+              style={{ transitionTimingFunction: SPRING.snappy }}
             >
               <Text class="text-[11px] font-medium text-foreground tabular-nums">
                 {contextChipText()}
@@ -500,7 +514,7 @@ export function MainPanel() {
             onChange={(g) => setWorkloadGoal(g)}
           />
 
-          <View class="rounded-(--radius-control) bg-secondary/70 p-2 gap-1">
+          <View class="rounded-(--radius-control) bg-secondary/70 p-2 gap-1 transition-colors duration-200 motion-reduce:transition-none">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-foreground">
                 {t("recWinner", {
@@ -559,7 +573,7 @@ export function MainPanel() {
                 value={bench().total > 0 ? Math.round((bench().step / bench().total) * 100) : 20}
                 accessibilityLabel="Benchmark progress"
                 trackClass="h-1.5 overflow-hidden rounded-full bg-muted"
-                indicatorClass="h-full rounded-full bg-info"
+                indicatorClass="h-full rounded-full bg-info transition-all duration-300 motion-reduce:transition-none"
               />
               <Text class="text-[10.5px] text-muted-foreground">
                 {t("benchProgress", {
@@ -590,7 +604,7 @@ export function MainPanel() {
               <Each of={measured().slice(0, 3)}>
                 {(item, idx) => (
                   <View
-                    class="rounded-(--radius-control) border border-border px-2 py-1.5 gap-0.5"
+                    class="rounded-(--radius-control) border border-border px-2 py-1.5 gap-0.5 transition-colors duration-200 motion-reduce:transition-none"
                     classList={{ "bg-success-soft/40 border-success/40": idx() === 0 }}
                   >
                     <View class="flex-row items-center justify-between gap-1.5">
@@ -625,7 +639,8 @@ export function MainPanel() {
                 testID="memory-ttl-chip"
                 accessibilityLabel={t("setIdleUnload")}
                 onPress={() => setScreen("settings")}
-                class="rounded px-1.5 py-0.5 hover:bg-secondary"
+                class={`rounded px-1.5 py-0.5 hover:bg-secondary ${MOTION.pressClass}`}
+                style={{ transitionTimingFunction: SPRING.snappy }}
               >
                 <Text class="text-[10.5px] text-muted-foreground tabular-nums">
                   {m().restoring

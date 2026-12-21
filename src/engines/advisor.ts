@@ -101,9 +101,12 @@ export function defaultTuningForHardware(
         ? 2
         : 4;
 
-  // Tensa optimal flags for Apple Silicon
-  const tensaProfile: TuningConfig["tensaProfile"] =
-    goal === "solo"
+  // Tensa loads the full PLE table into unified RAM (no SSD streaming).
+  // On < 64 GB Macs, default Qwen4 to `compact` (3-bit PLE + 4-bit dense + zh-en vocab) to avoid OOM.
+  const needCompactPle = model.hasPle && ramGb < 64;
+  const tensaProfile: TuningConfig["tensaProfile"] = needCompactPle
+    ? "compact"
+    : goal === "solo"
       ? "fast"
       : goal === "context"
         ? "compact"
@@ -111,8 +114,11 @@ export function defaultTuningForHardware(
   const tensaMtp = model.hasMtp || isQwen4;
   const tensaMtpDepth: 1 | 2 | 3 =
     goal === "solo" ? 3 : goal === "throughput" ? 2 : 2;
-  const tensaDenseBits: TuningConfig["tensaDenseBits"] =
-    goal === "solo" || !generousRam ? "4" : "native";
+  const tensaDenseBits: TuningConfig["tensaDenseBits"] = needCompactPle
+    ? "4"
+    : goal === "solo" || !generousRam
+      ? "4"
+      : "native";
   // Qwen4 PLE table is ~10-11 GB; keep resident only on >=64 GB Macs (matching Tensa Balanced/Fast/Compact defaults).
   const tensaPleResident =
     model.hasPle && ramGb >= 64 && goal === "solo" && model.sizeBytes <= 40e9;
@@ -171,21 +177,25 @@ export function estimateMemory(
       : Math.min(model.nativeContext, 131_072);
 
   let weightsBytes = model.sizeBytes;
-  if (model.streamedBytes > 0) {
-    const keepResident =
-      engine === "tensa"
-        ? tuning.tensaPleResident
-        : tuning.splashPleMemory === "off";
-    if (!keepResident) {
-      const streamCache = engine === "splash" ? 625e6 : 700e6;
+  if (engine === "splash") {
+    if (model.streamedBytes > 0 && tuning.splashPleMemory !== "off") {
+      const streamCache = 625e6;
       weightsBytes =
         model.sizeBytes - model.streamedBytes + Math.min(model.streamedBytes, streamCache);
     }
-  }
-  if (engine === "tensa" && tuning.tensaDenseBits === "4") {
-    weightsBytes *= 0.90;
-  } else if (engine === "tensa" && tuning.tensaDenseBits === "6") {
-    weightsBytes *= 0.95;
+  } else {
+    // Tensa loads the PLE table into unified RAM (StorageModeShared), not SSD streaming.
+    // `--profile compact` requantizes PLE shard-by-shard to 3-bit (~37.5% smaller).
+    const pleBytes = model.streamedBytes > 0 ? model.streamedBytes : 0;
+    const pleRam = tuning.tensaProfile === "compact" ? pleBytes * 0.625 : pleBytes;
+    const baseWeights = Math.max(0, model.sizeBytes - pleBytes);
+    const denseScale =
+      tuning.tensaDenseBits === "4" ? 0.88 : tuning.tensaDenseBits === "6" ? 0.94 : 1.0;
+    const vocabSaving =
+      tuning.tensaProfile === "compact" || tuning.tensaProfile === "fast"
+        ? Math.min(baseWeights * 0.02, 0.35e9)
+        : 0;
+    weightsBytes = Math.max(0, baseWeights * denseScale - vocabSaving) + pleRam;
   }
 
   const visionBytes = model.hasVision && !tuning.noVision ? model.visionBytes : 0;
@@ -275,7 +285,15 @@ export function estimatePerformance(
     if (tuning.tensaMtp) pills.push(`MTP K=${tuning.tensaMtpDepth}`);
     pills.push(tuning.tensaDenseBits === "native" ? "8b Dense" : `${tuning.tensaDenseBits}b Dense`);
     pills.push(tuning.tensaProfile);
-    if (model.hasPle) pills.push(tuning.tensaPleResident ? "PLE GPU" : "PLE Stream");
+    if (model.hasPle) {
+      pills.push(
+        tuning.tensaPleResident
+          ? "PLE GPU"
+          : tuning.tensaProfile === "compact"
+            ? "PLE 3b"
+            : "PLE Unwired",
+      );
+    }
 
     reasons.push(
       zh
@@ -406,6 +424,46 @@ export function buildAutoTuneCandidates(
   const ramGb = hw.totalMemoryBytes / 1e9;
 
   if (engine === "tensa") {
+    if (model.hasPle && ramGb < 64) {
+      return [
+        {
+          id: "tensa-compact-k3",
+          label: zh ? "紧凑极速 · MTP K=3 + 3b PLE" : "Compact Fast · MTP K=3 + 3b PLE",
+          tuning: {
+            ...base,
+            tensaProfile: "compact",
+            tensaMtp: true,
+            tensaMtpDepth: 3,
+            tensaDenseBits: "4",
+            tensaPleResident: false,
+          },
+        },
+        {
+          id: "tensa-compact-k2",
+          label: zh ? "紧凑均衡 · MTP K=2 + 3b PLE" : "Compact Balanced · MTP K=2 + 3b PLE",
+          tuning: {
+            ...base,
+            tensaProfile: "compact",
+            tensaMtp: true,
+            tensaMtpDepth: 2,
+            tensaDenseBits: "4",
+            tensaPleResident: false,
+          },
+        },
+        {
+          id: "tensa-compact-nomtp",
+          label: zh ? "紧凑省内存 · 关闭 MTP + 3b PLE" : "Compact Low-Mem · MTP Off + 3b PLE",
+          tuning: {
+            ...base,
+            tensaProfile: "compact",
+            tensaMtp: false,
+            tensaMtpDepth: 1,
+            tensaDenseBits: "4",
+            tensaPleResident: false,
+          },
+        },
+      ];
+    }
     const list: TuneCandidate[] = [
       {
         id: "tensa-fast-k3-4b",

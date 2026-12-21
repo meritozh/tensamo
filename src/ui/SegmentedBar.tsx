@@ -29,7 +29,7 @@ export function SegmentedBar(props: SegmentedBarProps) {
       <Each of={SEGMENTS}>
         {(idx) => (
           <View
-            class={`flex-1 rounded-[2px] ${
+            class={`flex-1 rounded-[2px] transition-colors duration-200 motion-reduce:transition-none ${
               idx() < filledCount() ? FILLED_CLASS[tone()] : "bg-muted"
             }`}
             classList={{

@@ -1,8 +1,16 @@
-import { Text, View } from "nsh";
+import { View, effect } from "nsh";
+import { NavPage, NavStack, createNavStack } from "nsh/base";
 import { MainPanel } from "./screens/MainPanel";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { LogsScreen } from "./screens/LogsScreen";
-import { currentScreen, initStore, noticeText } from "./store/appStore";
+import { FloatingToast } from "./ui";
+import {
+  currentScreen,
+  initStore,
+  noticeText,
+  setScreen,
+  type ScreenId,
+} from "./store/appStore";
 
 export interface PanelRootProps {
   onDismiss?: () => void;
@@ -10,46 +18,75 @@ export interface PanelRootProps {
 
 export function PanelRoot(props: PanelRootProps) {
   initStore();
+
+  const initial = currentScreen();
+  const nav = createNavStack<ScreenId>(
+    initial === "main" ? ["main"] : ["main", initial],
+  );
+  let prevDepth = nav.routes().length;
+  let lastPopAt = 0;
+
+  effect(() => {
+    const target = currentScreen();
+    const routes = nav.routes();
+    const top = routes[routes.length - 1] ?? "main";
+    if (target === top) return;
+    if (target === "main") {
+      if (routes.length > 1) nav.popToRoot();
+    } else if (routes.length === 1) {
+      nav.push(target);
+    } else {
+      nav.replace(target);
+    }
+  });
+
+  const renderScreen = (route: ScreenId) => {
+    if (route === "settings") return <SettingsScreen />;
+    if (route === "logs") return <LogsScreen />;
+    return <MainPanel />;
+  };
+
   return (
     <View
       class="relative flex-1 overflow-hidden rounded-xl border border-border bg-background"
       onKeyDown={(e) => {
-        if (e.key === "Escape") props.onDismiss?.();
+        if (
+          e.key === "Escape" &&
+          currentScreen() === "main" &&
+          Date.now() - lastPopAt > 120
+        ) {
+          props.onDismiss?.();
+        }
       }}
     >
-      <If when={currentScreen() === "main"}>
-        <MainPanel />
-      </If>
-      <If when={currentScreen() === "settings"}>
-        <SettingsScreen />
-      </If>
-      <If when={currentScreen() === "logs"}>
-        <LogsScreen />
-      </If>
-
-      <If when={noticeText()}>
-        {(msg) => (
-          <View
-            testID="floating-toast"
-            style={{
-              position: "absolute",
-              top: 52,
-              left: 10,
-              right: 10,
-              zIndex: 100,
-              pointerEvents: "none",
-              alignItems: "center",
-            }}
+      <NavStack
+        state={nav}
+        testID="panel-nav"
+        class="flex-1"
+        onChange={({ routes }) => {
+          if (routes.length < prevDepth) {
+            lastPopAt = Date.now();
+          }
+          prevDepth = routes.length;
+          const top = routes[routes.length - 1] ?? "main";
+          if (top !== currentScreen()) {
+            setScreen(top);
+          }
+        }}
+      >
+        {(route) => (
+          <NavPage
+            testID={`page-${route}`}
+            animation="slide"
+            contentBackground={false}
+            class="flex-1 bg-background"
           >
-            <View
-              class="max-w-full rounded-(--radius-control) border border-info/40 bg-popover px-3 py-1.5"
-              style={{ boxShadow: "0 6px 18px rgb(0 0 0 / 0.18)" }}
-            >
-              <Text class="text-[11px] font-medium text-info">{msg()}</Text>
-            </View>
-          </View>
+            {renderScreen(route)}
+          </NavPage>
         )}
-      </If>
+      </NavStack>
+
+      <FloatingToast message={noticeText()} />
     </View>
   );
 }

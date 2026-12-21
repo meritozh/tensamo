@@ -1,7 +1,7 @@
-import { Text, View } from "nsh";
+import { Text } from "nsh";
 import { Button as BaseButton, Tooltip } from "nsh/base";
 import { Icon, type IconName, type IconTone } from "./Icon";
-import { MOTION } from "./motion";
+import { EASE, MOTION, SPRING } from "./motion";
 
 export type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "danger";
 export type ButtonSize = "xs" | "sm" | "md";
@@ -56,6 +56,22 @@ const TEXT_SIZE: Record<ButtonSize, string> = {
   md: "text-[12.5px] font-semibold",
 };
 
+function renderTooltip(text: string) {
+  return (
+    <Tooltip
+      class="rounded-md border border-border bg-popover px-2 py-1 transition duration-150 motion-reduce:transition-none"
+      style={{
+        boxShadow: "0 4px 12px rgb(0 0 0 / 0.16)",
+        transitionTimingFunction: EASE.out,
+      }}
+      startingClass="opacity-0 scale-95 translate-y-0.5"
+      endingClass="opacity-0 scale-95"
+    >
+      <Text class="text-[11px] text-popover-foreground">{text}</Text>
+    </Tooltip>
+  );
+}
+
 export function Button(props: ButtonProps) {
   const variant = () => props.variant ?? "secondary";
   const size = () => props.size ?? "md";
@@ -65,18 +81,11 @@ export function Button(props: ButtonProps) {
       busy={props.busy}
       testID={props.testID}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
-      tooltip={
-        props.tooltip ? (
-          <Tooltip>
-            <View class="rounded-md bg-popover border border-border px-2 py-1">
-              <Text class="text-[11px] text-popover-foreground">{props.tooltip}</Text>
-            </View>
-          </Tooltip>
-        ) : undefined
-      }
+      tooltip={props.tooltip ? renderTooltip(props.tooltip) : undefined}
       onPress={() => props.onPress?.()}
       class={`flex-row items-center justify-center ${VARIANT_BG[variant()]} ${SIZE_STYLE[size()]} ${MOTION.pressClass} disabled:opacity-45`}
       classList={{ "min-w-0 flex-1": Boolean(props.fullWidth) }}
+      style={{ transitionTimingFunction: SPRING.snappy }}
     >
       <If when={props.icon}>
         {(name) => <Icon name={name()} size={size() === "xs" ? "xs" : "sm"} tone={VARIANT_ICON_TONE[variant()]} />}
@@ -105,18 +114,11 @@ export function IconButton(props: IconButtonProps) {
       disabled={props.disabled}
       testID={props.testID}
       accessibilityLabel={props.accessibilityLabel}
-      tooltip={
-        props.tooltip ? (
-          <Tooltip>
-            <View class="rounded-md bg-popover border border-border px-2 py-1">
-              <Text class="text-[11px] text-popover-foreground">{props.tooltip}</Text>
-            </View>
-          </Tooltip>
-        ) : undefined
-      }
+      tooltip={props.tooltip ? renderTooltip(props.tooltip) : undefined}
       onPress={() => props.onPress?.()}
       class={`size-7 items-center justify-center rounded-full hover:bg-secondary ${MOTION.pressClass} disabled:opacity-40`}
       classList={{ "bg-secondary": Boolean(props.active) }}
+      style={{ transitionTimingFunction: SPRING.snappy }}
     >
       <Icon name={props.icon} size="sm" tone={props.tone ?? "muted"} />
     </BaseButton>

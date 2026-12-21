@@ -135,6 +135,32 @@ test("navigates to Settings and Logs screens, switches engines, and shows TTL co
   await app.waitFor("id:main-action-btn");
 });
 
+test("supports animated NavStack back navigation and segmented goal switching without overflow", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 396,
+    height: 680,
+    storage: TEST_STORAGE,
+  });
+
+  await app.waitFor("id:goal-solo");
+  await app.press("id:goal-balanced");
+  await app.press("id:goal-context");
+  await app.press("id:goal-throughput");
+  await app.press("id:goal-solo");
+  expect(collectOverflows(app.layoutTree(), 397)).toEqual([]);
+
+  await app.press("id:open-settings");
+  await app.waitFor("id:pick-engine-tensa");
+  await app.back();
+  await app.waitFor("id:open-logs");
+
+  await app.press("id:open-logs");
+  await app.waitFor("id:logs-back");
+  await app.back();
+  await app.waitFor("id:main-action-btn");
+});
+
 test("keeps all main-panel elements within 396px width for long model metadata", async () => {
   const app = await open("./App.tsx", {
     platform: "macos",
@@ -223,7 +249,7 @@ test("validates custom owner/repo model input and normalizes HF/ModelScope URLs"
   );
 });
 
-test("uses streaming PLE by default on 48GB Macs and merges curated Qwen4 metadata", async () => {
+test("uses compact 3-bit PLE by default on 48GB Macs and accurately estimates Tensa memory", async () => {
   const merged = mergeLocalAndCatalog([
     {
       id: "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
@@ -273,14 +299,29 @@ test("uses streaming PLE by default on 48GB Macs and merges curated Qwen4 metada
 
   const tuning48 = defaultTuningForHardware(hw48, "tensa", qwen!, "solo");
   const tuning64 = defaultTuningForHardware(hw64, "tensa", qwen!, "solo");
+  expect(tuning48.tensaProfile).toBe("compact");
+  expect(tuning48.tensaDenseBits).toBe("4");
   expect(tuning48.tensaPleResident).toBe(false);
+  expect(tuning64.tensaProfile).toBe("fast");
   expect(tuning64.tensaPleResident).toBe(true);
 
-  const est48 = estimateMemory(hw48, "tensa", qwen!, tuning48);
-  expect(est48.totalBytes).toBeLessThan(28e9);
+  const estCompact48 = estimateMemory(hw48, "tensa", qwen!, tuning48);
+  expect(estCompact48.totalBytes).toBeLessThan(32e9);
+  expect(estCompact48.status).toBe("fits");
+
+  const estFast48 = estimateMemory(hw48, "tensa", qwen!, {
+    ...tuning48,
+    tensaProfile: "fast",
+  });
+  expect(estFast48.totalBytes).toBeGreaterThan(33e9);
+  expect(estFast48.status).toBe("tight");
 
   const cands48 = buildAutoTuneCandidates(hw48, "tensa", qwen!, tuning48);
-  expect(cands48.some((c) => c.tuning.tensaPleResident)).toBe(false);
+  expect(cands48.length).toBe(3);
+  expect(cands48.every((c) => c.tuning.tensaProfile === "compact" && !c.tuning.tensaPleResident)).toBe(
+    true,
+  );
+  expect(cands48.some((c) => !c.tuning.tensaMtp)).toBe(true);
 });
 
 test("auto-loads model on first request and auto-unloads when idle TTL expires", async () => {

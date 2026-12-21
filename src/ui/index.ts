@@ -8,4 +8,5 @@ export { SegmentedControl, type SegmentedOption } from "./SegmentedControl";
 export { SegmentedBar, type BarTone } from "./SegmentedBar";
 export { SpeedChart, type SpeedPoint } from "./SpeedChart";
 export { Input } from "./Input";
-export { MOTION } from "./motion";
+export { FloatingToast, type FloatingToastProps } from "./FloatingToast";
+export { MOTION, SPRING, EASE, animateLayout } from "./motion";

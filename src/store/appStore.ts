@@ -36,6 +36,7 @@ import {
   t,
   type LocaleSetting,
 } from "../i18n";
+import { animateLayout } from "../ui/motion";
 
 export type ScreenId = "main" | "settings" | "logs";
 export type ThemeSetting = "system" | "light" | "dark";
@@ -459,13 +460,21 @@ async function loadPersistedState() {
       }
       if (saved.goal) goalSig.set(saved.goal);
       if (saved.tuning) tuningSig.set({ ...tuningSig(), ...saved.tuning });
-      if (
-        (saved.tuningSchemaVersion ?? 1) < 2 &&
-        hardwareSig().totalMemoryBytes / 1e9 < 64 &&
-        tuningSig().tensaPleResident
-      ) {
-        tuningSig.update((cur) => ({ ...cur, tensaPleResident: false }));
-        needsPersistMigration = true;
+      if ((saved.tuningSchemaVersion ?? 1) < 3 && hardwareSig().totalMemoryBytes / 1e9 < 64) {
+        const cur = tuningSig();
+        const patch: Partial<TuningConfig> = {};
+        if (cur.tensaPleResident) {
+          patch.tensaPleResident = false;
+        }
+        if (selectedModel().hasPle && cur.tensaProfile !== "compact") {
+          patch.tensaProfile = "compact";
+          patch.tensaDenseBits = "4";
+          patch.tensaPleResident = false;
+        }
+        if (Object.keys(patch).length > 0) {
+          tuningSig.update((prev) => ({ ...prev, ...patch }));
+          needsPersistMigration = true;
+        }
       }
       if (typeof saved.lazyLoad === "boolean") lazyLoadSig.set(saved.lazyLoad);
       if (typeof saved.autoUnload === "boolean") autoUnloadSig.set(saved.autoUnload);
@@ -546,7 +555,7 @@ function persistSettings() {
     customModels: customModelIdsSig(),
     goal: goalSig(),
     tuning: tuningSig(),
-    tuningSchemaVersion: 2,
+    tuningSchemaVersion: 3,
     lazyLoad: lazyLoadSig(),
     autoUnload: autoUnloadSig(),
     ttlSeconds: ttlSecondsSig(),
@@ -569,6 +578,7 @@ export function selectEngine(next: EngineId) {
   if (isServerRunning()) {
     stopServer(false);
   }
+  animateLayout();
   engineSig.set(next);
   tuningSig.set(defaultTuningForHardware(hardwareSig(), next, selectedModel(), goalSig()));
   settingsDirtySig.set(false);
@@ -644,6 +654,9 @@ export function setWorkloadGoal(goal: WorkloadGoal) {
 }
 
 export function updateTuning(patch: Partial<TuningConfig>) {
+  if (patch.tensaMtp !== undefined && patch.tensaMtp !== tuningSig().tensaMtp) {
+    animateLayout();
+  }
   tuningSig.update((cur) => ({ ...cur, ...patch }));
   if (isServerRunning()) settingsDirtySig.set(true);
   persistSettings();
@@ -682,6 +695,9 @@ export function setLazyLoadEnabled(enabled: boolean) {
 }
 
 export function setAutoUnloadEnabled(enabled: boolean) {
+  if (autoUnloadSig() !== enabled) {
+    animateLayout();
+  }
   autoUnloadSig.set(enabled);
   if (isServerRunning()) {
     settingsDirtySig.set(true);
@@ -707,6 +723,10 @@ export function setOfflineMode(val: boolean) {
 }
 
 export function setDownloadSource(next: DownloadSource) {
+  const cur = downloadSourceSig();
+  if (cur !== next && (cur === "custom" || next === "custom")) {
+    animateLayout();
+  }
   downloadSourceSig.set(next);
   if (isServerRunning()) settingsDirtySig.set(true);
   persistSettings();

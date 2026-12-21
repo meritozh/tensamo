@@ -479,6 +479,20 @@ fn register_qwen4(
         .ok();
     let message_end = tokenizer.encode("<|im_end|>\n").unwrap_or_else(|_| vec![248_046]);
     let metrics = Arc::new(tensa_server::qwen4::metrics::ServerMetrics::new());
+    let working_set_gib = backend.recommended_max_working_set_bytes() as f64 / GIB as f64;
+    tracing::info!(
+        model_id = %args.model_id,
+        profile = ?cfg.profile,
+        dense_bits = %cfg.dense_bits,
+        ple_bits = %cfg.ple_bits,
+        ple_resident = cfg.ple_resident,
+        vocab_filter = %cfg.vocab_filter,
+        lm_head_bits = %cfg.lm_head_bits,
+        mtp_enabled = cfg.mtp_enabled,
+        mtp_draft_depth = cfg.mtp_draft_depth,
+        working_set_gib = format_args!("{working_set_gib:.1}"),
+        "registered Qwen4 model"
+    );
     let loader = Arc::new(tensa_server::qwen4::actor::Qwen4EngineLoader::new(
         backend,
         cfg.clone(),
@@ -578,6 +592,44 @@ mod tests {
         assert!(cfg.resolve_alias(&format!("tensamo/{model_id}")).is_some());
         assert!(cfg.resolve_alias("Qwen4-35B-A3B-oQ4e-mtp").is_some());
         assert!(cfg.resolve_alias("qwen4-35b-a3b").is_some());
+        assert!(!cfg.ple_resident);
+    }
+
+    #[test]
+    fn qwen4_compact_profile_enables_3bit_ple_and_unwired_residency() {
+        let model_id = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp";
+        let args = ServeArgs {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            model_dir: None,
+            model_id: model_id.to_owned(),
+            hf_endpoint: None,
+            offline: true,
+            memory_budget_gib: None,
+            keep_alive_s: 0,
+            preload: false,
+            data_dir: PathBuf::from("/tmp/tensamo-test"),
+            mtp: None,
+            mtp_depth: None,
+            profile: Some("compact".to_owned()),
+            dense_bits: None,
+            ple_resident: None,
+            max_concurrency: None,
+            max_context: None,
+            parent_pid: None,
+        };
+        let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let cfg = qwen4_config(
+            &args,
+            Path::new("/tmp/model"),
+            Path::new("/tmp/model/tokenizer.json"),
+            None,
+            addr,
+        )
+        .expect("qwen4_config");
+        assert_eq!(cfg.ple_bits, qwen4_rs_core::PleBits::Bits3);
+        assert_eq!(cfg.dense_bits, qwen4_rs_core::DenseBits::Bits4);
+        assert_eq!(cfg.vocab_filter, qwen4_rs_core::VocabFilter::ZhEn);
+        assert_eq!(cfg.lm_head_bits, qwen4_rs_core::LmHeadBits::Bits4);
         assert!(!cfg.ple_resident);
     }
 }
