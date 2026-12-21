@@ -19,10 +19,12 @@ import {
   customMirrorUrl,
   downloadSource,
   engineAvailability,
+  installMagpiePlugin,
   isServerRunning,
   launchAtLogin,
   lazyLoadEnabled,
   magpieAutoSync,
+  magpieBusy,
   magpieStatus,
   offlineMode,
   openMagpieApp,
@@ -39,14 +41,13 @@ import {
   setMagpieAutoSync,
   setOfflineMode,
   setScreen,
-  setSimulatedMode,
   setTheme,
   setTtlSeconds,
   settingsDirty,
-  simulatedMode,
   themeSetting,
   toggleLaunchAtLogin,
   ttlSeconds,
+  uninstallMagpiePlugin,
   updateTuning,
   type DownloadSource,
   type ThemeSetting,
@@ -224,16 +225,6 @@ export function SettingsScreen() {
                 <Text class="text-[10px] text-muted-foreground">{avail().tensaNote}</Text>
               </If>
             </BaseButton>
-          </View>
-
-          <View class="pt-1 border-t border-border">
-            <Switch
-              testID="simulated-mode-switch"
-              checked={simulatedMode()}
-              label={t("setSimMode")}
-              description={t("setSimModeDesc")}
-              onChange={(c) => setSimulatedMode(c)}
-            />
           </View>
         </Card>
 
@@ -477,6 +468,50 @@ export function SettingsScreen() {
             description={t("setMagpieAutoSyncDesc")}
             onChange={(c) => setMagpieAutoSync(c)}
           />
+
+          <If when={mp().installed}>
+            <View class="pt-2 border-t border-border gap-1.5">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-[11.5px] text-foreground">{t("magpiePluginStatus")}</Text>
+                <Badge
+                  label={
+                    mp().pluginInstalled && mp().pluginConnected
+                      ? t("magpiePluginReady")
+                      : t("magpiePluginMissing")
+                  }
+                  tone={mp().pluginInstalled && mp().pluginConnected ? "success" : "warning"}
+                  dot
+                />
+              </View>
+              <View class="flex-row items-center gap-1.5">
+                <Button
+                  testID="settings-install-magpie-plugin-btn"
+                  label={
+                    magpieBusy()
+                      ? t("magpieInstallingPlugin")
+                      : mp().pluginInstalled && mp().pluginConnected
+                        ? t("magpieReinstallPlugin")
+                        : t("magpieInstallPlugin")
+                  }
+                  variant={mp().pluginInstalled && mp().pluginConnected ? "outline" : "primary"}
+                  size="xs"
+                  fullWidth
+                  disabled={magpieBusy()}
+                  onPress={() => void installMagpiePlugin()}
+                />
+                <If when={mp().pluginInstalled}>
+                  <Button
+                    testID="settings-uninstall-magpie-plugin-btn"
+                    label={t("magpieUninstallPlugin")}
+                    variant="ghost"
+                    size="xs"
+                    disabled={magpieBusy()}
+                    onPress={() => void uninstallMagpiePlugin()}
+                  />
+                </If>
+              </View>
+            </View>
+          </If>
 
           <View class="pt-2 border-t border-border gap-2">
             <Switch

@@ -27,10 +27,12 @@ import {
   derivedPhase,
   effectiveTtlSeconds,
   hardware,
+  installMagpiePlugin,
   isServerRunning,
   liveHardware,
   liveMetrics,
   loadWeights,
+  magpieBusy,
   magpieModelSlug,
   magpieStatus,
   models,
@@ -46,7 +48,6 @@ import {
   sendTestPrompt,
   setScreen,
   setWorkloadGoal,
-  simulatedMode,
   startServer,
   stopServer,
   supervisor,
@@ -92,20 +93,27 @@ export function MainPanel() {
 
   const magpieBadge = (): { label: string; tone: BadgeTone } => {
     if (!mp().installed) return { label: t("magpieMissing"), tone: "danger" };
+    if (!mp().pluginInstalled || !mp().pluginConnected) {
+      return { label: t("magpiePluginMissing"), tone: "warning" };
+    }
     if (!mp().running) return { label: t("magpieOffline"), tone: "warning" };
     if (isServerRunning() && sup().magpieSynced) {
       return { label: t("magpieConnected"), tone: "success" };
     }
-    return { label: t("magpieStandby"), tone: "neutral" };
+    return { label: t("magpiePluginReady"), tone: "info" };
   };
 
   const magpieSubtext = () => {
     if (!mp().installed) return t("magpieSubMissing");
-    if (!mp().running) return t("magpieSubNotRunning");
-    if (isServerRunning()) {
-      return t("magpieSubRunning", { url: mp().gatewayUrl || "http://127.0.0.1:3425" });
+    if (!mp().pluginInstalled || !mp().pluginConnected) {
+      return t("magpieSubNeedPlugin");
     }
-    return t("magpieSubStopped");
+    if (!mp().running) return t("magpieSubNotRunning");
+    const url = mp().gatewayUrl || "http://127.0.0.1:3425";
+    if (isServerRunning() && sup().magpieSynced) {
+      return t("magpieSubRunning", { url });
+    }
+    return t("magpieSubStopped", { url });
   };
 
   const subtitle = () => {
@@ -205,10 +213,7 @@ export function MainPanel() {
               <Text class="text-[13.5px] font-semibold text-foreground">
                 {activeEngine() === "tensa" ? t("tensaName") : t("splashName")}
               </Text>
-              <Badge
-                label={simulatedMode() ? t("simulatedBadge") : t("nativeBadge")}
-                tone={simulatedMode() ? "info" : "success"}
-              />
+              <Badge label={t("nativeBadge")} tone="success" />
             </View>
             <Text class="truncate text-[10.5px] text-muted-foreground">{subtitle()}</Text>
           </View>
@@ -325,7 +330,12 @@ export function MainPanel() {
             </View>
           </View>
 
-          <If when={selectedModel().compatibilityNote}>
+          <If
+            when={
+              selectedModel().compatibilityNote &&
+              !selectedModel().supportedEngines.includes(activeEngine())
+            }
+          >
             {(note) => (
               <View class="rounded-md bg-warning-soft px-2 py-1.5">
                 <Text class="text-[10.5px] text-warning">{note()}</Text>
@@ -404,7 +414,19 @@ export function MainPanel() {
           </If>
 
           <View class="flex-row items-center gap-1.5">
-            <If when={!mp().running && mp().installed}>
+            <If when={mp().installed && (!mp().pluginInstalled || !mp().pluginConnected)}>
+              <Button
+                testID="install-magpie-plugin-btn"
+                label={magpieBusy() ? t("magpieInstallingPlugin") : t("magpieInstallPlugin")}
+                icon="zap"
+                variant="primary"
+                size="xs"
+                fullWidth
+                disabled={magpieBusy()}
+                onPress={() => void installMagpiePlugin()}
+              />
+            </If>
+            <If when={mp().installed && mp().pluginInstalled && mp().pluginConnected && !mp().running}>
               <Button
                 testID="open-magpie-btn"
                 label={t("magpieOpen")}
@@ -414,7 +436,7 @@ export function MainPanel() {
                 onPress={() => openMagpieApp()}
               />
             </If>
-            <If when={mp().running && isServerRunning()}>
+            <If when={mp().pluginInstalled && mp().pluginConnected && mp().running && isServerRunning()}>
               <Button
                 testID="sync-magpie-btn"
                 label={t("magpieSync")}
@@ -424,7 +446,7 @@ export function MainPanel() {
                 onPress={() => syncMagpieNow()}
               />
             </If>
-            <If when={mp().installed && mp().running}>
+            <If when={mp().installed && mp().pluginInstalled && mp().pluginConnected && mp().running}>
               <Button
                 label={t("magpieOpen")}
                 variant="ghost"

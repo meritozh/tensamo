@@ -1,11 +1,11 @@
 import { expect, open, test } from "nsh/test";
 
-// Disable Magpie mutation during automated headless tests so the developer's
-// live ~/.config/magpie/providers.json is never modified by unit tests.
+// Disable Magpie mutation and remote Hub access during automated headless tests so the developer's
+// live ~/.config/magpie/providers.json is never modified and tests run strictly against local models.
 const TEST_STORAGE = {
   "tensamo.settings.v1": JSON.stringify({
-    simulated: true,
     magpieAutoSync: false,
+    offline: true,
     lazyLoad: false,
     autoUnload: true,
     ttlSeconds: 600,
@@ -21,11 +21,13 @@ test("renders main panel with hardware summary, Magpie card, and toggles Chinese
   });
 
   expect(app.shows("text:Magpie 统一网关")).toBe(true);
+  expect(app.shows("id:install-magpie-plugin-btn")).toBe(true);
   expect(app.shows("text:性能推荐与调优")).toBe(true);
   expect(app.shows("text:启动")).toBe(true);
 
   await app.press("id:locale-toggle");
   await app.waitFor("text:Magpie Gateway");
+  expect(app.shows("text:Install Magpie Plugin")).toBe(true);
   expect(app.shows("text:Performance & Tuning")).toBe(true);
   expect(app.shows("text:Start")).toBe(true);
 
@@ -43,7 +45,9 @@ test("navigates to Settings and Logs screens, switches engines, and shows TTL co
 
   await app.press("id:open-settings");
   await app.waitFor("id:pick-engine-tensa");
+  expect(app.shows("id:simulated-mode-switch")).toBe(false);
   expect(app.shows("text:自动接入 Magpie")).toBe(true);
+  expect(app.shows("id:settings-install-magpie-plugin-btn")).toBe(true);
   expect(app.shows("text:按需自动加载（Auto-Load）")).toBe(true);
   expect(app.shows("text:空闲自动卸载（Auto-Unload）")).toBe(true);
   expect(app.shows("id:ttl-seconds-input")).toBe(true);
@@ -87,32 +91,35 @@ test("auto-loads model on first request and auto-unloads when idle TTL expires",
     network: "live",
     storage: {
       "tensamo.settings.v1": JSON.stringify({
-        simulated: true,
         magpieAutoSync: false,
+        offline: true,
         lazyLoad: true,
         autoUnload: true,
-        ttlSeconds: 2,
+        ttlSeconds: 3,
       }),
     },
   });
 
-  // 1. Starts in 0 GB standby (auto-load ready)
-  await app.press("id:main-action-btn");
-  await app.waitFor("text:待命 · 收到请求时自动加载", { timeout: 4000 });
-  expect(app.shows("text:已卸载")).toBe(true);
-  expect(app.shows("text:0 GB")).toBe(true);
+  try {
+    // 1. Starts in 0 GB standby (auto-load ready)
+    await app.press("id:main-action-btn");
+    await app.waitFor("text:待命 · 收到请求时自动加载", { timeout: 15_000 });
+    expect(app.shows("text:已卸载")).toBe(true);
+    expect(app.shows("text:0 GB")).toBe(true);
 
-  // 2. Sending a prompt triggers automatic on-demand weight load
-  await app.press("id:test-prompt-btn");
-  await app.waitFor("text:就绪", { timeout: 5000 });
+    // 2. Sending a prompt triggers automatic on-demand Metal weight load & real inference
+    await app.press("id:test-prompt-btn");
+    await app.waitFor("text:就绪", { timeout: 60_000 });
 
-  // 3. After 2s idle TTL expires, the Rust watchdog automatically unloads weights back to 0 GB
-  await app.waitFor("text:已卸载", { timeout: 6000 });
-  expect(app.shows("text:0 GB")).toBe(true);
-
-  // Clean shutdown
-  await app.press("id:main-action-btn");
-  await app.waitFor("text:已停止", { timeout: 4000 });
+    // 3. After 3s idle TTL expires, tensa-runtime's watchdog (5s sweep) unloads weights back to 0 GB
+    await app.waitFor("text:已卸载", { timeout: 25_000 });
+    expect(app.shows("text:0 GB")).toBe(true);
+  } finally {
+    if (app.shows("text:停止")) {
+      await app.press("id:main-action-btn");
+      await app.waitFor("text:已停止", { timeout: 10_000 });
+    }
+  }
 });
 
 test("runs live Measure benchmark over authenticated ephemeral loopback", async () => {
@@ -124,10 +131,14 @@ test("runs live Measure benchmark over authenticated ephemeral loopback", async 
     storage: TEST_STORAGE,
   });
 
-  await app.press("id:measure-btn");
-  await app.waitFor("text:本机实测结果", { timeout: 8000 });
-  expect(app.shows("text:最快")).toBe(true);
-
-  await app.press("id:main-action-btn");
-  await app.waitFor("text:已停止", { timeout: 4000 });
+  try {
+    await app.press("id:measure-btn");
+    await app.waitFor("text:本机实测结果", { timeout: 90_000 });
+    expect(app.shows("text:最快")).toBe(true);
+  } finally {
+    if (app.shows("text:停止")) {
+      await app.press("id:main-action-btn");
+      await app.waitFor("text:已停止", { timeout: 10_000 });
+    }
+  }
 });

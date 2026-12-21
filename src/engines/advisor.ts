@@ -92,8 +92,14 @@ export function defaultTuningForHardware(
         ? Math.min(model.nativeContext, 65_536)
         : Math.min(model.nativeContext, 131_072);
 
-  const maxConcurrency =
-    goal === "throughput" ? 8 : goal === "solo" ? 2 : 4;
+  const isGemma4 = model.architecture.toLowerCase().includes("gemma4");
+  const maxConcurrency = isGemma4
+    ? 1
+    : goal === "throughput"
+      ? 8
+      : goal === "solo"
+        ? 2
+        : 4;
 
   // Tensa optimal flags for Apple Silicon
   const tensaProfile: TuningConfig["tensaProfile"] =
@@ -591,16 +597,24 @@ async function runSingleCompletion(
       prompt_ms?: number;
       predicted_n?: number;
     };
+    x_tensa_generation_tps?: number;
+    x_tensa_ttft_secs?: number;
   };
 
   const outTokens = data.timings?.predicted_n ?? data.usage?.completion_tokens ?? maxTokens;
   const decodeTps =
-    data.timings?.predicted_per_second ?? (outTokens / (elapsedMs / 1000));
+    data.timings?.predicted_per_second ??
+    data.x_tensa_generation_tps ??
+    (outTokens / (elapsedMs / 1000));
   const prefillTps =
     data.timings?.prompt_per_second ??
     ((data.usage?.prompt_tokens ?? 32) / Math.max(0.02, elapsedMs / 4000));
   const ttftMs =
-    data.timings?.ttft_ms ?? data.timings?.prompt_ms ?? Math.min(elapsedMs * 0.25, 450);
+    data.timings?.ttft_ms ??
+    data.timings?.prompt_ms ??
+    (typeof data.x_tensa_ttft_secs === "number"
+      ? data.x_tensa_ttft_secs * 1000
+      : Math.min(elapsedMs * 0.25, 450));
 
   return { decodeTps, prefillTps, ttftMs, outputTokens: outTokens };
 }

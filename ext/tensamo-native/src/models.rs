@@ -37,7 +37,7 @@ pub struct LocalModelInfo {
     pub has_vision: bool,
     /// Whether MTP (multi-token prediction) weights are present.
     pub has_mtp: bool,
-    /// Compatible engines: `"tensa"`, `"splash"`, and/or `"mock"`.
+    /// Compatible engines: `"tensa"` and/or `"splash"`.
     pub supported_engines: Vec<String>,
     /// Compatibility note (empty when fully supported by real engines).
     pub compatibility_note: String,
@@ -392,14 +392,15 @@ fn classify_engines(arch: &str, format: &str, repo: &str) -> (Vec<String>, Strin
     if splash_ok {
         engines.push("splash".to_owned());
     }
-    engines.push("mock".to_owned());
 
     let note = if !tensa_ok && !splash_ok {
         format!(
-            "Architecture '{arch}' is not natively supported by Tensa or Splash yet — runnable in Simulated Mode for UI & benchmark testing."
+            "Architecture '{arch}' ({format}) is not natively supported by Tensa or Splash yet."
         )
     } else if !tensa_ok {
-        "Supported natively by Splash (Tensa requires an MLX checkpoint for this architecture).".to_owned()
+        "Supported natively by Splash (Tensa requires an MLX Qwen4/Gemma4 checkpoint).".to_owned()
+    } else if !splash_ok {
+        "Supported natively by Tensa (Splash does not support this architecture).".to_owned()
     } else {
         String::new()
     };

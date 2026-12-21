@@ -6,7 +6,6 @@
 
 mod hardware;
 mod magpie;
-mod mock_server;
 mod models;
 mod modelscope_proxy;
 mod supervisor;
@@ -101,21 +100,6 @@ impl Engines {
     pub fn clear_logs() {
         supervisor::clear_logs();
     }
-
-    /// Unloads weights directly when running the built-in simulated server.
-    pub fn unload_simulated() -> bool {
-        supervisor::unload_mock_if_active()
-    }
-
-    /// Restores weights directly when running the built-in simulated server.
-    pub fn load_simulated() -> bool {
-        supervisor::load_mock_if_active()
-    }
-
-    /// Live-updates idle auto-unload TTL (seconds; 0 disables) when simulated server is active.
-    pub fn set_ttl_simulated(ttl_seconds: u32) -> bool {
-        supervisor::set_ttl_if_simulated(ttl_seconds)
-    }
 }
 
 /// Magpie unified gateway integration.
@@ -133,6 +117,22 @@ impl Magpie {
     /// Re-syncs the currently running engine into Magpie immediately.
     pub fn sync_now() -> Result<String, String> {
         supervisor::resync_magpie_now()
+    }
+
+    /// One-click offline install of the embedded `magpie-plugin-tensamo` plugin into Magpie.
+    pub fn install_plugin() -> Result<MagpieStatus, String> {
+        let _ = magpie::install_plugin()?;
+        supervisor::refresh_runtime_after_plugin_install();
+        let sup = supervisor::get_snapshot();
+        Ok(magpie::probe_status(&sup.model_id, sup.phase == "ready"))
+    }
+
+    /// Removes the Tensamo plugin from Magpie.
+    pub fn uninstall_plugin() -> Result<MagpieStatus, String> {
+        let _ = magpie::uninstall_plugin()?;
+        supervisor::clear_magpie_synced();
+        let sup = supervisor::get_snapshot();
+        Ok(magpie::probe_status(&sup.model_id, sup.phase == "ready"))
     }
 
     /// Assigns an agent in Magpie (`claude`, `codex`, `opencode`, `pi`, etc.) to `tensamo/<modelId>`.

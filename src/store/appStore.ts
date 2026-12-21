@@ -114,6 +114,9 @@ const DEFAULT_MAGPIE: MagpieStatus = {
   version: "",
   gatewayUrl: "http://127.0.0.1:3425",
   binaryPath: "",
+  pluginInstalled: false,
+  pluginConnected: false,
+  pluginSpec: "",
   providerRegistered: false,
   activeModelSlug: "",
   lastError: "",
@@ -147,11 +150,11 @@ const liveHwSig = signal<LiveHardwareStatus>({
 });
 const availabilitySig = signal<EngineAvailability>(DEFAULT_AVAIL);
 const magpieSig = signal<MagpieStatus>(DEFAULT_MAGPIE);
+const magpieBusySig = signal<boolean>(false);
 const modelsSig = signal<ModelDescriptor[]>(CURATED_MODELS);
 
 // User settings (zero external ports, zero LAN bind, zero Keychain secrets!)
 const engineSig = signal<EngineId>("splash");
-const simulatedSig = signal<boolean>(true);
 const magpieAutoSyncSig = signal<boolean>(true);
 const selectedModelIdSig = signal<string>(CURATED_MODELS[0].id);
 const goalSig = signal<WorkloadGoal>("solo");
@@ -173,7 +176,6 @@ const supervisorSig = signal<SupervisorSnapshot>({
   phase: "stopped",
   engine: "splash",
   modelId: "",
-  simulated: true,
   internalPort: 0,
   pid: 0,
   loadStage: "",
@@ -199,10 +201,13 @@ const benchSig = signal<BenchmarkState>({
 const nowTickSig = signal<number>(Date.now());
 
 let initialized = false;
+let hasLoadedPersisted = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 let lastCompletedCount = 0;
 let lastActivityAtMs = Date.now();
+let lastObservedDecodeTps = 0;
+let lastObservedTtftMs = 0;
 
 // --- Exported read accessors ---
 export const currentScreen = () => screenSig();
@@ -215,10 +220,10 @@ export const hardware = () => hardwareSig();
 export const liveHardware = () => liveHwSig();
 export const engineAvailability = () => availabilitySig();
 export const magpieStatus = () => magpieSig();
+export const magpieBusy = () => magpieBusySig();
 export const models = () => modelsSig();
 
 export const activeEngine = () => engineSig();
-export const simulatedMode = () => simulatedSig();
 export const magpieAutoSync = () => magpieAutoSyncSig();
 export const selectedModelId = () => selectedModelIdSig();
 export const workloadGoal = () => goalSig();
@@ -339,6 +344,13 @@ export function initStore() {
   }, 1000);
 }
 
+function pickCompatibleEngine(model: ModelDescriptor, preferred: EngineId): EngineId {
+  if (model.supportedEngines.length === 0 || model.supportedEngines.includes(preferred)) {
+    return preferred;
+  }
+  return model.supportedEngines[0];
+}
+
 export function refreshHardwareAndModels() {
   try {
     hardwareSig.set(Hardware.probe());
@@ -356,9 +368,24 @@ export function refreshHardwareAndModels() {
     const local = Models.scanLocal();
     const merged = mergeLocalAndCatalog(local);
     modelsSig.set(merged);
-    if (!merged.some((m) => m.id === selectedModelIdSig())) {
+    if (!hasLoadedPersisted) {
+      const preferredLocal = merged.find((m) => m.isLocal && m.supportedEngines.length > 0);
+      if (preferredLocal) {
+        selectedModelIdSig.set(preferredLocal.id);
+        const aligned = pickCompatibleEngine(preferredLocal, engineSig());
+        if (aligned !== engineSig()) engineSig.set(aligned);
+        tuningSig.set(
+          defaultTuningForHardware(hardwareSig(), engineSig(), preferredLocal, goalSig()),
+        );
+      } else if (!merged.some((m) => m.id === selectedModelIdSig())) {
+        const preferred = merged.find((m) => m.id.includes("Qwen4")) ?? merged[0];
+        if (preferred) selectedModelIdSig.set(preferred.id);
+      }
+    } else if (!merged.some((m) => m.id === selectedModelIdSig())) {
       const preferred =
-        merged.find((m) => m.id.includes("Qwen4")) ?? merged[0];
+        merged.find((m) => m.isLocal && m.supportedEngines.length > 0) ??
+        merged.find((m) => m.id.includes("Qwen4")) ??
+        merged[0];
       if (preferred) selectedModelIdSig.set(preferred.id);
     }
   } catch {}
@@ -368,8 +395,9 @@ export function refreshHardwareAndModels() {
 }
 
 async function loadPersistedState() {
-  let hasSavedSimulated = false;
   let hasSavedEngine = false;
+  let wasLegacySimulated = false;
+  let needsPersistMigration = false;
   try {
     const raw = await Storage.getItem(STORAGE_KEY);
     if (raw) {
@@ -395,8 +423,8 @@ async function loadPersistedState() {
         hasSavedEngine = true;
       }
       if (typeof saved.simulated === "boolean") {
-        simulatedSig.set(saved.simulated);
-        hasSavedSimulated = true;
+        if (saved.simulated) wasLegacySimulated = true;
+        needsPersistMigration = true;
       }
       if (typeof saved.magpieAutoSync === "boolean") {
         magpieAutoSyncSig.set(saved.magpieAutoSync);
@@ -437,18 +465,33 @@ async function loadPersistedState() {
     }
   } catch {}
 
-  // Prefer real native engines automatically when present on disk unless the user explicitly
-  // saved Simulated Mode in settings.
+  hasLoadedPersisted = true;
   const avail = availabilitySig();
-  if (!hasSavedSimulated && (avail.splashReady || avail.tensaReady)) {
-    simulatedSig.set(false);
-    if (!hasSavedEngine) {
-      if (engineSig() === "splash" && !avail.splashReady && avail.tensaReady) {
-        engineSig.set("tensa");
-      } else if (engineSig() === "tensa" && !avail.tensaReady && avail.splashReady) {
-        engineSig.set("splash");
-      }
+  let model = selectedModel();
+  if (wasLegacySimulated && !model.isLocal) {
+    const localModel = modelsSig().find((m) => m.isLocal && m.supportedEngines.length > 0);
+    if (localModel) {
+      selectedModelIdSig.set(localModel.id);
+      model = localModel;
+      const aligned = pickCompatibleEngine(model, engineSig());
+      engineSig.set(aligned);
+      tuningSig.set(defaultTuningForHardware(hardwareSig(), aligned, model, goalSig()));
     }
+  }
+  if (!hasSavedEngine) {
+    if (engineSig() === "splash" && !avail.splashReady && avail.tensaReady) {
+      engineSig.set("tensa");
+    } else if (engineSig() === "tensa" && !avail.tensaReady && avail.splashReady) {
+      engineSig.set("splash");
+    }
+  }
+  const alignedEngine = pickCompatibleEngine(model, engineSig());
+  if (alignedEngine !== engineSig()) {
+    engineSig.set(alignedEngine);
+    tuningSig.set(defaultTuningForHardware(hardwareSig(), alignedEngine, model, goalSig()));
+  }
+  if (needsPersistMigration) {
+    persistSettings();
   }
 
   try {
@@ -465,7 +508,6 @@ async function loadPersistedState() {
 function persistSettings() {
   const payload = {
     engine: engineSig(),
-    simulated: simulatedSig(),
     magpieAutoSync: magpieAutoSyncSig(),
     modelId: selectedModelIdSig(),
     goal: goalSig(),
@@ -498,12 +540,6 @@ export function selectEngine(next: EngineId) {
   persistSettings();
 }
 
-export function setSimulatedMode(enabled: boolean) {
-  simulatedSig.set(enabled);
-  if (isServerRunning()) settingsDirtySig.set(true);
-  persistSettings();
-}
-
 export function setMagpieAutoSync(enabled: boolean) {
   magpieAutoSyncSig.set(enabled);
   if (isServerRunning()) settingsDirtySig.set(true);
@@ -513,8 +549,9 @@ export function setMagpieAutoSync(enabled: boolean) {
 export function selectModel(modelId: string) {
   selectedModelIdSig.set(modelId);
   const m = selectedModel();
-  if (!simulatedSig() && m.supportedEngines.length === 1 && m.supportedEngines[0] !== engineSig()) {
-    engineSig.set(m.supportedEngines[0]);
+  const aligned = pickCompatibleEngine(m, engineSig());
+  if (aligned !== engineSig()) {
+    engineSig.set(aligned);
   }
   tuningSig.set(defaultTuningForHardware(hardwareSig(), engineSig(), m, goalSig()));
   persistSettings();
@@ -570,14 +607,8 @@ export function setLazyLoadEnabled(enabled: boolean) {
 
 export function setAutoUnloadEnabled(enabled: boolean) {
   autoUnloadSig.set(enabled);
-  const eff = effectiveTtlSeconds();
   if (isServerRunning()) {
-    if (supervisorSig().simulated) {
-      Engines.setTtlSimulated(eff);
-      lastActivityAtMs = Date.now();
-    } else {
-      settingsDirtySig.set(true);
-    }
+    settingsDirtySig.set(true);
   }
   persistSettings();
 }
@@ -588,12 +619,7 @@ export function setTtlSeconds(seconds: number) {
   ttlSecondsSig.set(clamped);
   if (!autoUnloadSig()) autoUnloadSig.set(true);
   if (isServerRunning()) {
-    if (supervisorSig().simulated) {
-      Engines.setTtlSimulated(clamped);
-      lastActivityAtMs = Date.now();
-    } else {
-      settingsDirtySig.set(true);
-    }
+    settingsDirtySig.set(true);
   }
   persistSettings();
 }
@@ -673,15 +699,52 @@ export function openMagpieApp() {
   }
 }
 
+export async function installMagpiePlugin() {
+  if (magpieBusySig()) return;
+  magpieBusySig.set(true);
+  await delay(20);
+  try {
+    const st = Magpie.installPlugin();
+    magpieSig.set(st);
+    supervisorSig.set(Engines.status());
+    showNotice(t("noticePluginInstalled"));
+  } catch (e) {
+    showNotice(String(e));
+  } finally {
+    magpieBusySig.set(false);
+  }
+}
+
+export async function uninstallMagpiePlugin() {
+  if (magpieBusySig()) return;
+  magpieBusySig.set(true);
+  await delay(20);
+  try {
+    const st = Magpie.uninstallPlugin();
+    magpieSig.set(st);
+    supervisorSig.set(Engines.status());
+    showNotice(t("noticePluginUninstalled"));
+  } catch (e) {
+    showNotice(String(e));
+  } finally {
+    magpieBusySig.set(false);
+  }
+}
+
 export async function assignMagpieAgent(agent: "claude" | "codex" | "opencode" | "pi") {
+  const mp = magpieSig();
+  if (!mp.pluginInstalled || !mp.pluginConnected) {
+    showNotice(t("magpieNeedPlugin", { agent }));
+    return;
+  }
   if (!isServerRunning()) {
     const ok = startServer();
     if (!ok) {
       showNotice(t("agentNeedServer", { agent }));
       return;
     }
-    await waitUntilReady(simulatedSig() ? 6000 : 120_000);
-    // Ensure provider is synced before assigning agent in Magpie
+    await waitUntilReady(120_000);
+    // Ensure runtime.json is synced before assigning agent in Magpie
     if (magpieAutoSyncSig() && !supervisorSig().magpieSynced) {
       try {
         Magpie.syncNow();
@@ -701,15 +764,16 @@ export function startServer(overrideTuning?: TuningConfig, syncOverride?: boolea
   const model = selectedModel();
   const tuning = overrideTuning ?? tuningSig();
   const eng = engineSig();
-  const sim = simulatedSig();
   const effectiveContext = recommendation().active.memory.effectiveContext;
 
   try {
     const snap = Engines.start({
       engine: eng,
-      simulated: sim,
       syncMagpie: syncOverride ?? magpieAutoSyncSig(),
       modelId: model.id,
+      modelName: model.name,
+      modelVariant: model.variant,
+      hasVision: model.hasVision,
       modelPath: model.localPath ?? null,
       maxContext: tuning.maxContext,
       effectiveContext,
@@ -746,6 +810,8 @@ export function startServer(overrideTuning?: TuningConfig, syncOverride?: boolea
       memoryBudgetBytes: hardwareSig().recommendedWorkingSetBytes,
     });
     lastCompletedCount = 0;
+    lastObservedDecodeTps = 0;
+    lastObservedTtftMs = 0;
     settingsDirtySig.set(false);
     refreshLogs();
     return true;
@@ -763,6 +829,8 @@ export function stopServer(force = false) {
     supervisorSig.set(snap);
     metricsSig.set(EMPTY_METRICS);
     lastCompletedCount = 0;
+    lastObservedDecodeTps = 0;
+    lastObservedTtftMs = 0;
     settingsDirtySig.set(false);
     refreshLogs();
     try {
@@ -779,16 +847,6 @@ export async function restartServer() {
 
 export async function unloadWeights() {
   const sup = supervisorSig();
-  if (sup.simulated) {
-    Engines.unloadSimulated();
-    metricsSig.update((m) => ({
-      ...m,
-      released: true,
-      memoryUsedBytes: 0,
-      ttlRemainingSeconds: null,
-    }));
-    return;
-  }
   const url =
     sup.engine === "tensa"
       ? `${internalBaseUrl()}/v1/runtime/models/unload`
@@ -807,17 +865,12 @@ export async function unloadWeights() {
 
 export async function loadWeights() {
   const sup = supervisorSig();
-  if (sup.simulated) {
-    Engines.loadSimulated();
-    await pollTick();
-    return;
-  }
   try {
     if (sup.engine === "tensa") {
       await fetch(`${internalBaseUrl()}/v1/runtime/models/load`, {
         method: "POST",
         headers: internalHeaders(true),
-        body: JSON.stringify({ model_id: sup.modelId }),
+        body: JSON.stringify({ modelId: sup.modelId }),
       });
     } else {
       await fetch(`${internalBaseUrl()}/v1/completions`, {
@@ -850,9 +903,10 @@ export async function sendTestPrompt() {
   if (!isServerRunning()) {
     const ok = startServer();
     if (!ok) return;
-    await waitUntilReady(simulatedSig() ? 5000 : 120_000);
+    await waitUntilReady(120_000);
   }
   try {
+    const started = Date.now();
     const res = await fetch(`${internalBaseUrl()}/v1/chat/completions`, {
       method: "POST",
       headers: internalHeaders(true),
@@ -869,6 +923,31 @@ export async function sendTestPrompt() {
       }),
     });
     if (res.ok) {
+      const elapsedSec = Math.max(0.001, (Date.now() - started) / 1000);
+      try {
+        const data = (await res.json()) as {
+          usage?: { completion_tokens?: number };
+          timings?: { predicted_per_second?: number; ttft_ms?: number };
+          x_tensa_generation_tps?: number;
+          x_tensa_ttft_secs?: number;
+        };
+        const decodeTps =
+          data.timings?.predicted_per_second ??
+          data.x_tensa_generation_tps ??
+          ((data.usage?.completion_tokens ?? 0) > 0
+            ? data.usage!.completion_tokens! / elapsedSec
+            : 0);
+        if (decodeTps > 0 && Number.isFinite(decodeTps)) {
+          lastObservedDecodeTps = decodeTps;
+        }
+        const ttftMs =
+          typeof data.x_tensa_ttft_secs === "number" && Number.isFinite(data.x_tensa_ttft_secs)
+            ? data.x_tensa_ttft_secs * 1000
+            : data.timings?.ttft_ms;
+        if (typeof ttftMs === "number" && ttftMs > 0 && Number.isFinite(ttftMs)) {
+          lastObservedTtftMs = ttftMs;
+        }
+      } catch {}
       await pollTick();
       refreshLogs();
     }
@@ -897,7 +976,7 @@ export async function runMeasureBenchmark() {
       const ok = startServer(tuning);
       if (!ok) throw new Error("Failed to start engine");
     }
-    await waitUntilReady(simulatedSig() ? 8000 : 180_000);
+    await waitUntilReady(180_000);
 
     const token = Engines.internalToken() || null;
     const res = await runHttpBenchmark(
@@ -906,6 +985,8 @@ export async function runMeasureBenchmark() {
       model.id,
       Math.min(4, tuning.maxConcurrency),
     );
+    if (res.decodeTps > 0) lastObservedDecodeTps = res.decodeTps;
+    if (res.ttftMs > 0) lastObservedTtftMs = res.ttftMs;
     await pollTick();
 
     const memBytes =
@@ -972,7 +1053,7 @@ export async function runAutoTuneSweep() {
       await delay(140);
       const ok = startServer(cand.tuning, false);
       if (!ok) continue;
-      await waitUntilReady(simulatedSig() ? 8000 : 180_000);
+      await waitUntilReady(180_000);
 
       const token = Engines.internalToken() || null;
       const res = await runHttpBenchmark(
@@ -1054,40 +1135,87 @@ async function pollTick() {
 
   try {
     if (sup.engine === "tensa") {
-      const [rtRes, mRes] = await Promise.all([
+      const [rtRes, modelsRes, mRes] = await Promise.all([
         fetch(`${base}/v1/runtime/status`, { headers }),
+        fetch(`${base}/v1/runtime/models`, { headers }),
         fetch(`${base}/metrics`, { headers }),
       ]);
       const rt = rtRes.ok
         ? ((await rtRes.json()) as {
+            deviceAllocatedBytes?: number;
+            trackedModelBytes?: number;
+            memoryBudgetBytes?: number;
+            loadedModels?: number;
             device_allocated_bytes?: number;
             memory_budget_bytes?: number;
             loaded_models?: number;
             restoring?: boolean;
-            ttl_remaining_seconds?: number | null;
           })
         : {};
+      const modelsBody = modelsRes.ok
+        ? ((await modelsRes.json()) as {
+            models?: Array<{
+              descriptor?: { id?: string };
+              state?: string;
+              allocatedBytes?: number;
+              activeLeases?: number;
+              keepAliveS?: number | null;
+              idleSeconds?: number | null;
+            }>;
+          })
+        : {};
+      const modelList = modelsBody.models ?? [];
+      const model =
+        modelList.find((item) => item.descriptor?.id === sup.modelId) ?? modelList[0];
       const prom = mRes.ok ? parsePrometheus(await mRes.text()) : {};
-      const completed = prom.qwen4_requests_total ?? 0;
-      const liveDecode = prom.qwen4_decode_tok_per_sec ?? 0;
+      const loadedCount =
+        rt.loadedModels ?? rt.loaded_models ?? (model?.state === "ready" ? 1 : 0);
+      const restoring = model?.state === "loading" || Boolean(rt.restoring);
+      const released = model ? model.state === "unloaded" : loadedCount === 0;
+      const active = Math.max(
+        prom.qwen4_in_flight_requests ?? 0,
+        model?.activeLeases ?? 0,
+      );
+      const completed =
+        (prom.qwen4_requests_total ?? 0) + (prom.gemma4_requests_total ?? 0);
+      const liveDecode =
+        prom.qwen4_decode_tok_per_sec && prom.qwen4_decode_tok_per_sec > 0
+          ? prom.qwen4_decode_tok_per_sec
+          : lastObservedDecodeTps;
       const prefill = prom.qwen4_prefill_tok_per_sec ?? 0;
       const ttftSum = prom.qwen4_ttft_seconds_total ?? 0;
-      const ttftMs = completed > 0 ? (ttftSum / completed) * 1000 : 0;
-      const released = (rt.loaded_models ?? 1) === 0;
-      const active = prom.qwen4_in_flight_requests ?? 0;
+      const ttftMs =
+        ttftSum > 0 && (prom.qwen4_requests_total ?? 0) > 0
+          ? (ttftSum / prom.qwen4_requests_total) * 1000
+          : lastObservedTtftMs;
+      const reportedTtl =
+        !released &&
+        typeof model?.keepAliveS === "number" &&
+        model.keepAliveS > 0 &&
+        model.keepAliveS < 1_000_000_000 &&
+        typeof model?.idleSeconds === "number"
+          ? Math.max(0, model.keepAliveS - model.idleSeconds)
+          : undefined;
 
       updateMetricsSample({
-        memoryUsedBytes: rt.device_allocated_bytes ?? prom.qwen4_gpu_memory_bytes ?? 0,
+        memoryUsedBytes: released
+          ? 0
+          : (rt.deviceAllocatedBytes ??
+            rt.device_allocated_bytes ??
+            model?.allocatedBytes ??
+            rt.trackedModelBytes ??
+            prom.qwen4_active_gpu_bytes ??
+            0),
         memoryBudgetBytes:
+          rt.memoryBudgetBytes ??
           rt.memory_budget_bytes ??
-          prom.qwen4_gpu_budget_bytes ??
           hardwareSig().recommendedWorkingSetBytes,
         diskUsedBytes: 0,
         diskLimitBytes: 0,
         released,
-        restoring: Boolean(rt.restoring),
+        restoring,
         ttlRemainingSeconds: computeTtlRemaining(
-          rt.ttl_remaining_seconds,
+          reportedTtl,
           released,
           active,
           completed,

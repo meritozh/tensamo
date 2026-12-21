@@ -1,0 +1,30 @@
+{
+  "name": "magpie-plugin-tensamo",
+  "version": "0.1.0",
+  "description": "Magpie provider plugin for Tensamo local Apple Silicon models (Tensa & Splash)",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode-plugin",
+    "tensamo",
+    "local-llm"
+  ],
+  "license": "MIT",
+  "engines": {
+    "magpie": ">=0.1.3427"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/meritozh/tensamo.git",
+    "directory": "magpie-plugin"
+  }
+}

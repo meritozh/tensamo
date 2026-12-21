@@ -29,4 +29,12 @@ else
   echo "NOTE: engines/splash-bundle not found (run scripts/bundle-splash.sh to embed Splash)."
 fi
 
+if [[ -d "$ROOT/magpie-plugin" ]]; then
+  PLUGIN_RES="$APP/Contents/Resources/magpie-plugin"
+  echo "==> Copying Magpie plugin into $PLUGIN_RES"
+  rm -rf "$PLUGIN_RES"
+  mkdir -p "$PLUGIN_RES"
+  cp "$ROOT/magpie-plugin/package.json" "$ROOT/magpie-plugin/index.mjs" "$ROOT/magpie-plugin/README.md" "$PLUGIN_RES/"
+fi
+
 echo "==> Packaged $APP"
