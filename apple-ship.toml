@@ -10,4 +10,6 @@
 [hooks]
 pre_build_macos = [
   "./scripts/prepare-icon.sh macos",
+  "./scripts/build-engines.sh",
+  "./scripts/bundle-splash.sh",
 ]
