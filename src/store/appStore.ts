@@ -1361,20 +1361,37 @@ async function pollTick() {
       }
       const active = Math.max(
         prom.qwen4_in_flight_requests ?? 0,
+        prom.gemma4_in_flight_requests ?? 0,
         model?.activeLeases ?? 0,
       );
       const completed =
         (prom.qwen4_requests_total ?? 0) + (prom.gemma4_requests_total ?? 0);
+      const streamingDecode =
+        positiveOrZero(prom.gemma4_live_decode_tok_per_sec) ||
+        positiveOrZero(prom.qwen4_live_decode_tok_per_sec);
+      const recentDecode =
+        positiveOrZero(prom.gemma4_last_decode_tok_per_sec) ||
+        positiveOrZero(prom.qwen4_last_decode_tok_per_sec) ||
+        positiveOrZero(prom.gemma4_decode_tok_per_sec) ||
+        positiveOrZero(prom.qwen4_decode_tok_per_sec);
       const liveDecode =
-        prom.qwen4_decode_tok_per_sec && prom.qwen4_decode_tok_per_sec > 0
-          ? prom.qwen4_decode_tok_per_sec
-          : lastObservedDecodeTps;
-      const prefill = prom.qwen4_prefill_tok_per_sec ?? 0;
-      const ttftSum = prom.qwen4_ttft_seconds_total ?? 0;
+        (active > 0 ? streamingDecode : 0) ||
+        recentDecode ||
+        lastObservedDecodeTps;
+      const prefill =
+        positiveOrZero(prom.gemma4_prefill_tok_per_sec) ||
+        positiveOrZero(prom.qwen4_prefill_tok_per_sec);
+      const lastTtftSecs =
+        positiveOrZero(prom.gemma4_last_ttft_seconds) ||
+        positiveOrZero(prom.qwen4_last_ttft_seconds);
+      const ttftSum =
+        (prom.qwen4_ttft_seconds_total ?? 0) + (prom.gemma4_ttft_seconds_total ?? 0);
       const ttftMs =
-        ttftSum > 0 && (prom.qwen4_requests_total ?? 0) > 0
-          ? (ttftSum / prom.qwen4_requests_total) * 1000
-          : lastObservedTtftMs;
+        lastTtftSecs > 0
+          ? lastTtftSecs * 1000
+          : ttftSum > 0 && completed > 0
+            ? (ttftSum / completed) * 1000
+            : lastObservedTtftMs;
       const reportedTtl =
         !released &&
         typeof model?.keepAliveS === "number" &&
@@ -1384,37 +1401,41 @@ async function pollTick() {
           ? Math.max(0, model.keepAliveS - model.idleSeconds)
           : undefined;
 
-      updateMetricsSample({
-        memoryUsedBytes: released
-          ? 0
-          : (rt.deviceAllocatedBytes ??
-            rt.device_allocated_bytes ??
-            model?.allocatedBytes ??
-            rt.trackedModelBytes ??
-            prom.qwen4_active_gpu_bytes ??
-            0),
-        memoryBudgetBytes:
-          rt.memoryBudgetBytes ??
-          rt.memory_budget_bytes ??
-          hardwareSig().recommendedWorkingSetBytes,
-        diskUsedBytes: 0,
-        diskLimitBytes: 0,
-        released,
-        restoring,
-        ttlRemainingSeconds: computeTtlRemaining(
-          reportedTtl,
+      updateMetricsSample(
+        {
+          memoryUsedBytes: released
+            ? 0
+            : (rt.deviceAllocatedBytes ??
+              rt.device_allocated_bytes ??
+              model?.allocatedBytes ??
+              rt.trackedModelBytes ??
+              prom.qwen4_active_gpu_bytes ??
+              prom.gemma4_active_gpu_bytes ??
+              0),
+          memoryBudgetBytes:
+            rt.memoryBudgetBytes ??
+            rt.memory_budget_bytes ??
+            hardwareSig().recommendedWorkingSetBytes,
+          diskUsedBytes: 0,
+          diskLimitBytes: 0,
           released,
-          active,
-          completed,
-        ),
-        activeRequests: active,
-        queuedRequests: 0,
-        completedRequests: completed,
-        liveDecodeTps: liveDecode,
-        prefillTps: prefill,
-        ttftMs,
-        draftAcceptRate: prom.qwen4_mtp_acceptance_ratio ?? 0,
-      });
+          restoring,
+          ttlRemainingSeconds: computeTtlRemaining(
+            reportedTtl,
+            released,
+            active,
+            completed,
+          ),
+          activeRequests: active,
+          queuedRequests: 0,
+          completedRequests: completed,
+          liveDecodeTps: liveDecode,
+          prefillTps: prefill,
+          ttftMs,
+          draftAcceptRate: prom.qwen4_mtp_acceptance_ratio ?? 0,
+        },
+        active > 0 && streamingDecode > 0,
+      );
     } else {
       const [stRes, mRes] = await Promise.all([
         fetch(`${base}/status`, { headers }),
@@ -1449,35 +1470,38 @@ async function pollTick() {
         st.metrics?.prefill_tokens_per_second ??
         0;
       const released = Boolean(st.weights?.released);
-      const active =
-        (prom.splash_scheduler_decoding ?? 0) + (prom.splash_scheduler_prefilling ?? 0);
+      const decoding = prom.splash_scheduler_decoding ?? 0;
+      const active = decoding + (prom.splash_scheduler_prefilling ?? 0);
 
-      updateMetricsSample({
-        memoryUsedBytes:
-          prom.splash_memory_current_bytes ?? st.memory_actual?.current_bytes ?? 0,
-        memoryBudgetBytes:
-          prom.splash_memory_limit_bytes ??
-          st.memory_plan?.budget?.hard_budget_bytes ??
-          hardwareSig().recommendedWorkingSetBytes,
-        diskUsedBytes: prom.splash_disk_used_bytes ?? st.disk?.used_bytes ?? 0,
-        diskLimitBytes: prom.splash_disk_limit_bytes ?? st.disk?.limit_bytes ?? 0,
-        released,
-        restoring: Boolean(st.weights?.restoring),
-        ttlRemainingSeconds: computeTtlRemaining(
-          st.weights?.ttl_remaining_seconds,
+      updateMetricsSample(
+        {
+          memoryUsedBytes:
+            prom.splash_memory_current_bytes ?? st.memory_actual?.current_bytes ?? 0,
+          memoryBudgetBytes:
+            prom.splash_memory_limit_bytes ??
+            st.memory_plan?.budget?.hard_budget_bytes ??
+            hardwareSig().recommendedWorkingSetBytes,
+          diskUsedBytes: prom.splash_disk_used_bytes ?? st.disk?.used_bytes ?? 0,
+          diskLimitBytes: prom.splash_disk_limit_bytes ?? st.disk?.limit_bytes ?? 0,
           released,
-          active,
-          completed,
-        ),
-        activeRequests: active,
-        queuedRequests: prom.splash_scheduler_queued ?? 0,
-        completedRequests: completed,
-        liveDecodeTps: liveDecode,
-        prefillTps: prefill,
-        ttftMs: prom.splash_ttft_p50_milliseconds ?? st.metrics?.ttft_ms?.p50 ?? 0,
-        draftAcceptRate:
-          prom.splash_draft_acceptance_ratio ?? st.metrics?.draft_acceptance_rate ?? 0,
-      });
+          restoring: Boolean(st.weights?.restoring),
+          ttlRemainingSeconds: computeTtlRemaining(
+            st.weights?.ttl_remaining_seconds,
+            released,
+            active,
+            completed,
+          ),
+          activeRequests: active,
+          queuedRequests: prom.splash_scheduler_queued ?? 0,
+          completedRequests: completed,
+          liveDecodeTps: liveDecode,
+          prefillTps: prefill,
+          ttftMs: prom.splash_ttft_p50_milliseconds ?? st.metrics?.ttft_ms?.p50 ?? 0,
+          draftAcceptRate:
+            prom.splash_draft_acceptance_ratio ?? st.metrics?.draft_acceptance_rate ?? 0,
+        },
+        decoding > 0 && liveDecode > 0,
+      );
     }
   } catch {
     // Engine warming up or transient poll failure
@@ -1503,13 +1527,21 @@ function computeTtlRemaining(
   return Math.max(0, ttl - elapsed);
 }
 
-function updateMetricsSample(next: Omit<LiveMetrics, "avgDecodeTps" | "history">) {
+function positiveOrZero(v: number | undefined): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+function updateMetricsSample(
+  next: Omit<LiveMetrics, "avgDecodeTps" | "history">,
+  recordLivePoint = false,
+) {
   metricsSig.update((prev) => {
     let history = prev.history;
     if (next.completedRequests < lastCompletedCount) {
       history = [];
     }
-    if (next.completedRequests > lastCompletedCount && next.liveDecodeTps > 0) {
+    const completedNew = next.completedRequests > lastCompletedCount;
+    if ((recordLivePoint || completedNew) && next.liveDecodeTps > 0) {
       const nextIdx = history.length > 0 ? history[history.length - 1].index + 1 : 1;
       history = [...history, { index: nextIdx, tps: next.liveDecodeTps }].slice(-20);
     }
