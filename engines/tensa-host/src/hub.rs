@@ -27,6 +27,62 @@ use url::Url;
 
 pub const DEFAULT_HF_ENDPOINT: &str = "https://huggingface.co";
 pub const DEFAULT_TOKENIZER_REPO: &str = "mlx-community/Qwen4-35B-A3B-4bit-text";
+pub const WAN_UMT5_TOKENIZER_REPO: &str = "google/umt5-xxl";
+pub const FISH_THINKER_TOKENIZER_REPO: &str = "fishaudio/realtime1-mini-thinker";
+
+const ACE_MUSIC_REQUIRED_FILES: &[&str] = &[
+    "config.json",
+    "decoder/config.json",
+    "decoder/weights.safetensors",
+    "dit/config.json",
+    "dit/tokenizer/tokenizer.json",
+    "dit/tokenizer/tokenizer_config.json",
+    "dit/tokenizer/vocab.json",
+    "dit/tokenizer/merges.txt",
+    "dit/weights.safetensors",
+    "lm/config.json",
+    "lm/tokenizer.json",
+    "lm/tokenizer_config.json",
+    "lm/loop/config.json",
+    "lm/loop/weights.safetensors",
+    "lm/model.safetensors",
+];
+
+const INDEXTTS_REQUIRED_FILES: &[&str] = &[
+    "cfm_estimator.safetensors",
+    "gpt_int8.safetensors",
+    "multilingual_zh_ja_yue_char_del.tiktoken",
+    "spk_proj.npz",
+    "raw/bigvgan.safetensors",
+    "raw/campplus.safetensors",
+    "raw/emo.safetensors",
+    "raw/length_regulator.safetensors",
+    "raw/semantic_codec.safetensors",
+    "raw/semantic_model.safetensors",
+];
+
+const LTX_REQUIRED_FILES: &[&str] = &[
+    "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+    "diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
+    "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+    "vae/ltx-2.5-audio-vae-bf16.safetensors",
+    "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+];
+
+const WAN_22_5B_REQUIRED_FILES: &[&str] = &[
+    "split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
+    "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "split_files/vae/wan2.2_vae.safetensors",
+];
+
+const WAN_22_FP8_REQUIRED_FILES: &[&str] = &[
+    "split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+    "split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+    "split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+    "split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+    "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "split_files/vae/wan_2.1_vae.safetensors",
+];
 
 #[derive(Debug, Clone)]
 pub struct DownloadProgress {
@@ -43,8 +99,77 @@ pub type ProgressCallback = Arc<dyn Fn(DownloadProgress) + Send + Sync>;
 #[derive(Debug, Clone)]
 pub struct ResolvedModel {
     pub model_dir: PathBuf,
-    pub tokenizer_path: PathBuf,
+    pub tokenizer_path: Option<PathBuf>,
     pub chat_template_path: Option<PathBuf>,
+}
+
+struct RepoDownloadSpec {
+    repo_id: String,
+    required_files: Option<&'static [&'static str]>,
+    companion_tokenizer_repo: Option<&'static str>,
+}
+
+fn repo_download_spec(model_id: &str) -> RepoDownloadSpec {
+    let trimmed = model_id.trim();
+    let (repo_part, variant) = match trimmed.split_once(':') {
+        Some((r, v)) => (r.trim(), Some(v.trim().to_ascii_lowercase())),
+        None => (trimmed, None),
+    };
+    let lower = repo_part.to_ascii_lowercase();
+    if lower.contains("ace-music") {
+        return RepoDownloadSpec {
+            repo_id: repo_part.to_owned(),
+            required_files: Some(ACE_MUSIC_REQUIRED_FILES),
+            companion_tokenizer_repo: None,
+        };
+    }
+    if lower.contains("indextts") {
+        return RepoDownloadSpec {
+            repo_id: repo_part.to_owned(),
+            required_files: Some(INDEXTTS_REQUIRED_FILES),
+            companion_tokenizer_repo: None,
+        };
+    }
+    if lower.contains("ltx-2") || lower.contains("/ltx") {
+        return RepoDownloadSpec {
+            repo_id: repo_part.to_owned(),
+            required_files: Some(LTX_REQUIRED_FILES),
+            companion_tokenizer_repo: None,
+        };
+    }
+    if lower.contains("wan_2.2") || lower.contains("wan-2.2") || lower.contains("wan2.2") {
+        let use_fp8 = variant.as_deref().is_some_and(|v| v.contains("fp8") || v.contains("14b"))
+            || lower.contains("fp8")
+            || lower.contains("14b");
+        return RepoDownloadSpec {
+            repo_id: repo_part.to_owned(),
+            required_files: Some(if use_fp8 {
+                WAN_22_FP8_REQUIRED_FILES
+            } else {
+                WAN_22_5B_REQUIRED_FILES
+            }),
+            companion_tokenizer_repo: Some(WAN_UMT5_TOKENIZER_REPO),
+        };
+    }
+    if lower.contains("realtime1-mini-thinker") {
+        return RepoDownloadSpec {
+            repo_id: repo_part.to_owned(),
+            required_files: None,
+            companion_tokenizer_repo: Some(FISH_THINKER_TOKENIZER_REPO),
+        };
+    }
+    if lower.contains("qwen4") {
+        return RepoDownloadSpec {
+            repo_id: repo_part.to_owned(),
+            required_files: None,
+            companion_tokenizer_repo: Some(DEFAULT_TOKENIZER_REPO),
+        };
+    }
+    RepoDownloadSpec {
+        repo_id: repo_part.to_owned(),
+        required_files: None,
+        companion_tokenizer_repo: None,
+    }
 }
 
 pub struct HubConfig {
@@ -81,44 +206,50 @@ pub async fn resolve_or_download(
     cfg: &HubConfig,
 ) -> Result<ResolvedModel> {
     let cache_dir = hf_cache_dir();
+    let spec = repo_download_spec(model_id);
 
     let resolved_dir = if let Some(dir) = model_dir.filter(|p| p.is_dir()) {
         dir.to_path_buf()
     } else {
-        let repo_id = model_id.trim();
-        validate_repo_id(repo_id)?;
-        if let Some(cached) = find_cached_snapshot(&cache_dir, repo_id, false) {
+        validate_repo_id(&spec.repo_id)?;
+        if let Some(cached) = find_cached_snapshot(&cache_dir, &spec.repo_id, false, spec.required_files) {
             cached
         } else if cfg.offline {
             bail!(
-                "model `{repo_id}` is not cached in {} and --offline is set",
+                "model `{}` is not cached in {} and --offline is set",
+                spec.repo_id,
                 cache_dir.display()
             );
         } else {
-            download_repo(repo_id, &cache_dir, cfg, false).await?
+            download_repo(&spec.repo_id, &cache_dir, cfg, false, spec.required_files).await?
         }
     };
 
     let tokenizer_path = if resolved_dir.join("tokenizer.json").is_file() {
-        resolved_dir.join("tokenizer.json")
-    } else if let Some(cached_tok) = find_cached_snapshot(&cache_dir, DEFAULT_TOKENIZER_REPO, true) {
-        cached_tok.join("tokenizer.json")
-    } else if cfg.offline {
-        bail!(
-            "{} has no tokenizer.json and companion `{DEFAULT_TOKENIZER_REPO}` is not cached (--offline is set)",
-            resolved_dir.display()
-        );
-    } else {
-        let tok_dir = download_repo(DEFAULT_TOKENIZER_REPO, &cache_dir, cfg, true).await?;
-        let tok = tok_dir.join("tokenizer.json");
-        if !tok.is_file() {
-            bail!("companion repo `{DEFAULT_TOKENIZER_REPO}` did not provide tokenizer.json");
+        Some(resolved_dir.join("tokenizer.json"))
+    } else if let Some(companion) = spec.companion_tokenizer_repo {
+        if let Some(cached_tok) = find_cached_snapshot(&cache_dir, companion, true, None) {
+            Some(cached_tok.join("tokenizer.json"))
+        } else if cfg.offline {
+            bail!(
+                "{} has no tokenizer.json and companion `{companion}` is not cached (--offline is set)",
+                resolved_dir.display()
+            );
+        } else {
+            let tok_dir = download_repo(companion, &cache_dir, cfg, true, None).await?;
+            let tok = tok_dir.join("tokenizer.json");
+            if !tok.is_file() {
+                bail!("companion repo `{companion}` did not provide tokenizer.json");
+            }
+            Some(tok)
         }
-        tok
+    } else {
+        None
     };
 
     let chat_template_path = tokenizer_path
-        .parent()
+        .as_deref()
+        .and_then(Path::parent)
         .map(|p| p.join("chat_template.jinja"))
         .filter(|p| p.is_file())
         .or_else(|| {
@@ -152,35 +283,67 @@ fn repo_dirname(repo_id: &str) -> String {
     format!("models--{}", repo_id.replace('/', "--"))
 }
 
-fn find_cached_snapshot(cache_dir: &Path, repo_id: &str, tokenizer_only: bool) -> Option<PathBuf> {
+fn find_cached_snapshot(
+    cache_dir: &Path,
+    repo_id: &str,
+    tokenizer_only: bool,
+    required_files: Option<&[&str]>,
+) -> Option<PathBuf> {
     let repo_dir = cache_dir.join(repo_dirname(repo_id));
-    let snapshots = repo_dir.join("snapshots");
-    if !snapshots.is_dir() {
-        return None;
-    }
     let ready = |dir: &Path| {
         if tokenizer_only {
             dir.join("tokenizer.json").is_file()
+        } else if let Some(req) = required_files {
+            req.iter()
+                .all(|rel| fs::metadata(dir.join(rel)).is_ok_and(|m| m.is_file() && m.len() > 0))
         } else {
             is_complete_model_snapshot(dir)
         }
     };
-    if let Ok(rev) = fs::read_to_string(repo_dir.join("refs/main")) {
-        let cand = snapshots.join(rev.trim());
-        if ready(&cand) {
-            return Some(cand);
+    let snapshots = repo_dir.join("snapshots");
+    if snapshots.is_dir() {
+        if let Ok(rev) = fs::read_to_string(repo_dir.join("refs/main")) {
+            let cand = snapshots.join(rev.trim());
+            if ready(&cand) {
+                return Some(cand);
+            }
+        }
+        if let Some(found) = fs::read_dir(&snapshots)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| ready(p))
+        {
+            return Some(found);
         }
     }
-    fs::read_dir(&snapshots)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| ready(p))
+    let local = repo_dir.join("local");
+    if local.is_dir() && ready(&local) {
+        return Some(local);
+    }
+    None
 }
 
 fn is_complete_model_snapshot(dir: &Path) -> bool {
-    if !dir.join("config.json").is_file() {
+    let config_path = dir.join("config.json");
+    if !config_path.is_file() {
         return false;
+    }
+    if let Ok(raw) = fs::read_to_string(&config_path)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+        && is_cohere_asr_config(&val)
+    {
+        for req in [
+            "processor_config.json",
+            "tokenizer.json",
+            "alignment_tokenizer/tokenizer.json",
+        ] {
+            if !dir.join(req).is_file() {
+                return false;
+            }
+        }
     }
     let index = dir.join("model.safetensors.index.json");
     if index.is_file() {
@@ -200,7 +363,38 @@ fn is_complete_model_snapshot(dir: &Path) -> bool {
                     && fs::metadata(dir.join(s)).is_ok_and(|m| m.is_file() && m.len() > 0)
             });
     }
+    if dir.join("flux1-schnell.safetensors").is_file() {
+        return true;
+    }
     fs::metadata(dir.join("model.safetensors")).is_ok_and(|m| m.is_file() && m.len() > 0)
+        || fs::read_dir(dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                e.file_name().to_string_lossy().ends_with(".safetensors")
+                    && e.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+            })
+}
+
+fn is_cohere_asr_config(cfg: &serde_json::Value) -> bool {
+    if cfg.get("alignment_head_config").is_some() {
+        return true;
+    }
+    if let Some(mt) = cfg.get("model_type").and_then(|v| v.as_str())
+        && (mt.to_ascii_lowercase().contains("cohere_asr")
+            || mt.to_ascii_lowercase().contains("cohere_transcribe"))
+    {
+        return true;
+    }
+    cfg.get("architectures")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .any(|a| a.to_ascii_lowercase().contains("cohereasr"))
+        })
 }
 
 #[derive(Deserialize)]
@@ -249,6 +443,7 @@ async fn download_repo(
     cache_dir: &Path,
     cfg: &HubConfig,
     tokenizer_only: bool,
+    required_files: Option<&[&str]>,
 ) -> Result<PathBuf> {
     let base = validate_endpoint(&cfg.endpoint)?;
     let client = Client::builder()
@@ -284,7 +479,13 @@ async fn download_repo(
     let files: Vec<Sibling> = info
         .siblings
         .into_iter()
-        .filter(|s| want_file(&s.rfilename, tokenizer_only))
+        .filter(|s| {
+            if let Some(req) = required_files {
+                req.contains(&s.rfilename.as_str())
+            } else {
+                want_file(&s.rfilename, tokenizer_only)
+            }
+        })
         .collect();
     if files.is_empty() {
         bail!("no matching files found in `{repo_id}`");
@@ -521,16 +722,25 @@ fn want_file(name: &str, tokenizer_only: bool) -> bool {
     }
     let base = name.rsplit('/').next().unwrap_or(name);
     name.ends_with(".safetensors")
+        || name.ends_with(".tiktoken")
+        || name.ends_with(".npz")
         || matches!(
             base,
             "config.json"
+                | "decision_config.json"
                 | "model.safetensors.index.json"
                 | "tokenizer.json"
                 | "tokenizer_config.json"
                 | "special_tokens_map.json"
                 | "processor_config.json"
+                | "preprocessor_config.json"
                 | "chat_template.jinja"
                 | "generation_config.json"
+                | "vocab.json"
+                | "merges.txt"
+                | "spiece.model"
+                | "tokenizer.model"
+                | "model_index.json"
         )
 }
 

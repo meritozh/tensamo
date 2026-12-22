@@ -45,12 +45,15 @@ struct Cli {
 enum Command {
     /// Prints this Mac's GPU as tensa sees it, as one JSON object.
     Hardware,
-    /// Serves one Qwen4 or Gemma 4 checkpoint.
+    /// Serves any supported Tensa model checkpoint (LLM, multimodal, ASR, TTS, music, video, image, SVG, realtime, decide).
     Serve(Box<ServeArgs>),
 }
 
 #[derive(Debug, Args)]
 struct ServeArgs {
+    /// Load Gemma 4 without its vision tower.
+    #[arg(long)]
+    no_vision: bool,
     /// Address to bind; port 0 picks a free one (reported in the `listening` event).
     #[arg(long, default_value = "127.0.0.1:0")]
     bind: SocketAddr,
@@ -266,20 +269,130 @@ async fn serve(args: ServeArgs) -> Result<()> {
         .with_context(|| format!("cannot bind {}", args.bind))?;
     let addr = listener.local_addr()?;
 
-    let family = detect_model_family(&model_dir)?;
-    match family.as_str() {
-        "gemma4" => register_gemma4(
-            Arc::clone(&backend),
-            &models,
-            &mut state,
-            &args,
-            &model_dir,
-        )?,
-        _ => {
-            let config = qwen4_config(&args, &model_dir, &tokenizer, template, addr)?;
-            register_qwen4(Arc::clone(&backend), &models, &mut state, config, &args, &model_dir, &tokenizer)?;
+    let family = detect_model_family(&model_dir, &args.model_id)?;
+    let mut extensions = tensa_server::RouterExtensions::default();
+    let mut preload_id = args.model_id.clone();
+    let capabilities = match family.as_str() {
+        "gemma4" => {
+            register_gemma4(
+                Arc::clone(&backend),
+                &models,
+                &mut state,
+                &args,
+                &model_dir,
+            )?;
+            vec!["chat".to_owned()]
         }
-    }
+        "cohere-asr" => {
+            register_cohere_asr(Arc::clone(&backend), &models, &args, &model_dir);
+            vec!["asr".to_owned()]
+        }
+        "voxcpm" => {
+            register_voxcpm(Arc::clone(&backend), &models, &args, &model_dir);
+            vec!["tts".to_owned()]
+        }
+        "index-tts" => {
+            register_indextts(Arc::clone(&backend), &models, &args, &model_dir);
+            vec!["tts".to_owned()]
+        }
+        "ace-music" => {
+            register_ace_music(Arc::clone(&backend), &models, &args, &model_dir);
+            vec!["music".to_owned()]
+        }
+        "ltx" => {
+            register_ltx(Arc::clone(&backend), &models, &args, &model_dir);
+            vec!["video".to_owned()]
+        }
+        "wan" => {
+            register_wan(
+                Arc::clone(&backend),
+                &models,
+                &args,
+                &model_dir,
+                tokenizer.clone(),
+            );
+            vec!["video".to_owned()]
+        }
+        "flux-schnell" => {
+            register_flux(Arc::clone(&backend), &models, &args, &model_dir);
+            vec!["image".to_owned()]
+        }
+        "unlimited-svg" => {
+            register_unlimited_svg(Arc::clone(&backend), &models, &args, &model_dir);
+            vec!["svg".to_owned()]
+        }
+        "strands-decider" => {
+            let mut reg = tensa_server::PluginRegistry::new();
+            reg.push(Box::new(tensa_server::decide::StrandsDeciderPlugin::new(
+                Arc::clone(&backend),
+                Some(model_dir.clone()),
+                args.model_id.clone(),
+            )));
+            let mut ctx = tensa_server::PluginContext {
+                models: &models,
+                server_state: &mut state,
+                data_dir: &args.data_dir,
+                default_keep_alive_s: args.keep_alive_s,
+            };
+            let applied = reg.register_all(&mut ctx).map_err(anyhow::Error::msg)?;
+            if let Some(first) = applied.registered_models.first() {
+                preload_id = first.clone();
+            }
+            extensions = applied.extensions;
+            if applied.advertised_capabilities.is_empty() {
+                vec!["decide".to_owned()]
+            } else {
+                applied.advertised_capabilities
+            }
+        }
+        "fish-realtime" => {
+            let lower_id = args.model_id.to_ascii_lowercase();
+            let (atd_dir, thinker_dir) = if lower_id.contains("atd") {
+                (Some(model_dir.clone()), None)
+            } else {
+                (None, Some(model_dir.clone()))
+            };
+            let mut reg = tensa_server::PluginRegistry::new();
+            reg.push(Box::new(tensa_server::realtime::FishRealtimePlugin::new(
+                Arc::clone(&backend),
+                atd_dir,
+                thinker_dir,
+                "voxcpm2".to_owned(),
+            )));
+            let mut ctx = tensa_server::PluginContext {
+                models: &models,
+                server_state: &mut state,
+                data_dir: &args.data_dir,
+                default_keep_alive_s: args.keep_alive_s,
+            };
+            let applied = reg.register_all(&mut ctx).map_err(anyhow::Error::msg)?;
+            if let Some(first) = applied.registered_models.first() {
+                preload_id = first.clone();
+            }
+            extensions = applied.extensions;
+            if applied.advertised_capabilities.is_empty() {
+                vec!["realtime".to_owned()]
+            } else {
+                applied.advertised_capabilities
+            }
+        }
+        _ => {
+            let tok = tokenizer
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("Qwen4 model missing tokenizer.json in {}", model_dir.display()))?;
+            let config = qwen4_config(&args, &model_dir, tok, template, addr)?;
+            register_qwen4(
+                Arc::clone(&backend),
+                &models,
+                &mut state,
+                config,
+                &args,
+                &model_dir,
+                tok,
+            )?;
+            vec!["chat".to_owned()]
+        }
+    };
 
     let shutdown = state.shutdown_signal();
     if let Ok(mut slot) = shutdown_slot.lock() {
@@ -296,17 +409,23 @@ async fn serve(args: ServeArgs) -> Result<()> {
         return Ok(());
     }
     let watchdog = models.spawn_watchdog();
-    let router = tensa_server::build_unified_router(state, None);
+    let router = tensa_server::build_unified_router_with_extensions(state, extensions, None);
     emit(
         "listening",
-        json!({ "addr": addr.to_string(), "port": addr.port(), "model": args.model_id }),
+        json!({
+            "addr": addr.to_string(),
+            "port": addr.port(),
+            "model": args.model_id,
+            "family": family,
+            "capabilities": capabilities,
+        }),
     );
 
     let server = tokio::spawn(tensa_server::serve_listener_with_shutdown(
         listener,
         router,
         None,
-        vec!["chat".to_owned()],
+        capabilities,
         args.model_id.clone(),
         shutdown.clone(),
     ));
@@ -316,7 +435,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
         let started = Instant::now();
         let opts = tensa_runtime::AcquireOptions { keep_alive: Some(keep_alive), pin: args.keep_alive_s == 0 };
         let preload_outcome = tokio::select! {
-            res = models.preload(&args.model_id, opts) => Some(res),
+            res = models.preload(&preload_id, opts) => Some(res),
             () = shutdown.wait() => None,
         };
         match preload_outcome {
@@ -421,24 +540,351 @@ fn register_model_aliases(cfg: &mut qwen4_rs_core::ServerConfig, model_id: &str)
     }
 }
 
-/// Detects the text model family from the local Hugging Face config.
-fn detect_model_family(model_dir: &Path) -> Result<String> {
-    let raw = std::fs::read_to_string(model_dir.join("config.json"))
-        .with_context(|| format!("cannot read {}", model_dir.join("config.json").display()))?;
-    let cfg: Value = serde_json::from_str(&raw).context("invalid model config.json")?;
-    let model_type = cfg
-        .get("model_type")
-        .and_then(Value::as_str)
-        .or_else(|| cfg.get("text_config").and_then(|v| v.get("model_type")).and_then(Value::as_str))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if model_type.contains("gemma4") {
-        Ok("gemma4".to_owned())
-    } else if model_type.contains("qwen4") {
-        Ok("qwen4".to_owned())
-    } else {
-        anyhow::bail!("unsupported model architecture `{model_type}` in {}", model_dir.display())
+/// Detects the model family from local checkpoint files, `config.json`, and model ID.
+fn detect_model_family(model_dir: &Path, model_id: &str) -> Result<String> {
+    let lower_id = model_id.to_ascii_lowercase();
+    let lower_dir = model_dir.to_string_lossy().to_ascii_lowercase();
+
+    // Directory layout checks for checkpoints without standard top-level model_type.
+    if model_dir.join("decision_config.json").is_file() || lower_id.contains("strands-decider") {
+        return Ok("strands-decider".to_owned());
     }
+    if model_dir.join("cfm_estimator.safetensors").is_file()
+        || model_dir.join("gpt_int8.safetensors").is_file()
+        || lower_id.contains("indextts")
+    {
+        return Ok("index-tts".to_owned());
+    }
+    if model_dir.join("flux1-schnell.safetensors").is_file()
+        || lower_id.contains("flux.1-schnell")
+        || lower_id.contains("flux-schnell")
+    {
+        return Ok("flux-schnell".to_owned());
+    }
+    if model_dir.join("diffusion_models").is_dir()
+        || lower_id.contains("ltx-2")
+        || lower_dir.contains("ltx-2")
+    {
+        return Ok("ltx".to_owned());
+    }
+    if model_dir.join("split_files").is_dir()
+        || lower_id.contains("wan_2.2")
+        || lower_id.contains("wan-2.2")
+        || lower_id.contains("wan2.2")
+    {
+        return Ok("wan".to_owned());
+    }
+    if (model_dir.join("dit").is_dir() && model_dir.join("lm").is_dir())
+        || lower_id.contains("ace-music")
+    {
+        return Ok("ace-music".to_owned());
+    }
+    if lower_id.contains("voxcpm") {
+        return Ok("voxcpm".to_owned());
+    }
+    if lower_id.contains("unlimited-svg") {
+        return Ok("unlimited-svg".to_owned());
+    }
+    if lower_id.contains("realtime1-mini") || lower_id.contains("fish-realtime") {
+        return Ok("fish-realtime".to_owned());
+    }
+
+    let cfg: Option<Value> = std::fs::read_to_string(model_dir.join("config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok());
+
+    if let Some(ref cfg) = cfg {
+        let model_type = cfg
+            .get("model_type")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                cfg.get("text_config")
+                    .and_then(|v| v.get("model_type"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let archs = cfg
+            .get("architectures")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
+        if model_type.contains("cohere_asr")
+            || model_type.contains("cohere_transcribe")
+            || cfg.get("alignment_head_config").is_some()
+            || archs.iter().any(|a| a.contains("cohereasr"))
+            || lower_id.contains("cohere-transcribe")
+        {
+            return Ok("cohere-asr".to_owned());
+        }
+        if model_type.contains("voxcpm") || archs.iter().any(|a| a.contains("voxcpm")) {
+            return Ok("voxcpm".to_owned());
+        }
+        if model_type.contains("unlimited_svg") || archs.iter().any(|a| a.contains("unlimitedsvg")) {
+            return Ok("unlimited-svg".to_owned());
+        }
+        if model_type.contains("gemma4") {
+            return Ok("gemma4".to_owned());
+        }
+        if model_type.contains("qwen4") {
+            return Ok("qwen4".to_owned());
+        }
+        anyhow::bail!(
+            "unsupported model architecture `{model_type}` in {}",
+            model_dir.display()
+        );
+    }
+
+    if lower_id.contains("cohere-transcribe") {
+        return Ok("cohere-asr".to_owned());
+    }
+    if lower_id.contains("gemma-4") || lower_id.contains("gemma4") {
+        return Ok("gemma4".to_owned());
+    }
+    if lower_id.contains("qwen4") {
+        return Ok("qwen4".to_owned());
+    }
+    anyhow::bail!(
+        "cannot detect Tensa model family for `{model_id}` in {}",
+        model_dir.display()
+    )
+}
+
+/// Registers a VoxCPM2 TTS checkpoint with tensa's runtime manager.
+fn register_voxcpm(
+    backend: Arc<tensa::DefaultBackend>,
+    models: &tensa_runtime::ModelManager,
+    args: &ServeArgs,
+    model_dir: &Path,
+) {
+    let lower = args.model_id.to_ascii_lowercase();
+    let estimated_bytes = if lower.contains("4bit") {
+        900 * 1024 * 1024
+    } else if lower.contains("bf16") {
+        2_400 * 1024 * 1024
+    } else {
+        1_400 * 1024 * 1024
+    };
+    let loader = Arc::new(tensa_server::tts::VoxCpmLoader::new(
+        backend,
+        model_dir.display().to_string(),
+        None,
+    ));
+    models.register_model(
+        tensa_runtime::ModelDescriptor {
+            id: args.model_id.clone(),
+            family: "voxcpm".to_owned(),
+            capabilities: vec![tensa_runtime::ModelCapability::Tts],
+            estimated_bytes,
+            source_path: Some(model_dir.to_path_buf()),
+            default_keep_alive_s: None,
+        },
+        loader,
+    );
+}
+
+/// Registers an IndexTTS-2.5 expressive TTS checkpoint with tensa's runtime manager.
+fn register_indextts(
+    backend: Arc<tensa::DefaultBackend>,
+    models: &tensa_runtime::ModelManager,
+    args: &ServeArgs,
+    model_dir: &Path,
+) {
+    let loader = Arc::new(tensa_server::indextts::IndexTtsLoader::new(
+        backend,
+        model_dir.to_path_buf(),
+        None,
+    ));
+    models.register_model(
+        tensa_runtime::ModelDescriptor {
+            id: args.model_id.clone(),
+            family: "index-tts".to_owned(),
+            capabilities: vec![tensa_runtime::ModelCapability::Tts],
+            estimated_bytes: 2_200 * 1024 * 1024,
+            source_path: Some(model_dir.to_path_buf()),
+            default_keep_alive_s: None,
+        },
+        loader,
+    );
+}
+
+/// Registers an ACE-Music-V1-Flash checkpoint with tensa's runtime manager.
+fn register_ace_music(
+    backend: Arc<tensa::DefaultBackend>,
+    models: &tensa_runtime::ModelManager,
+    args: &ServeArgs,
+    model_dir: &Path,
+) {
+    let loader = Arc::new(tensa_server::music::AceMusicLoader::new(
+        backend,
+        model_dir.to_path_buf(),
+        ace_music_rs_core::WeightPrecision::Int4,
+        ace_music_rs_core::LoopDepth::Two,
+    ));
+    models.register_model(
+        tensa_runtime::ModelDescriptor {
+            id: args.model_id.clone(),
+            family: "ace-music".to_owned(),
+            capabilities: vec![tensa_runtime::ModelCapability::Music],
+            estimated_bytes: 7_200 * 1024 * 1024,
+            source_path: Some(model_dir.to_path_buf()),
+            default_keep_alive_s: None,
+        },
+        loader,
+    );
+}
+
+/// Registers an LTX-2.5 joint audio-video checkpoint with tensa's runtime manager.
+fn register_ltx(
+    backend: Arc<tensa::DefaultBackend>,
+    models: &tensa_runtime::ModelManager,
+    args: &ServeArgs,
+    model_dir: &Path,
+) {
+    let loader = Arc::new(tensa_server::video::LtxLoader::new(
+        backend,
+        model_dir.to_path_buf(),
+        ltx_pipeline::ResidencyPolicy::Auto,
+    ));
+    models.register_model(
+        tensa_runtime::ModelDescriptor {
+            id: args.model_id.clone(),
+            family: "ltx".to_owned(),
+            capabilities: vec![tensa_runtime::ModelCapability::Video],
+            estimated_bytes: 22 * GIB,
+            source_path: Some(model_dir.to_path_buf()),
+            default_keep_alive_s: None,
+        },
+        loader,
+    );
+}
+
+/// Registers a Wan 2.2 video checkpoint with tensa's runtime manager.
+fn register_wan(
+    backend: Arc<tensa::DefaultBackend>,
+    models: &tensa_runtime::ModelManager,
+    args: &ServeArgs,
+    model_dir: &Path,
+    tokenizer_path: Option<PathBuf>,
+) {
+    let lower = args.model_id.to_ascii_lowercase();
+    let (variant, estimated_bytes) = if lower.contains("fp8") || lower.contains("14b") {
+        (Some(wan_core::WanVariant::I2vA14b), 22 * GIB)
+    } else if lower.contains("5b") || lower.contains("ti2v") {
+        (Some(wan_core::WanVariant::Ti2v5b), 12 * GIB)
+    } else {
+        (None, 16 * GIB)
+    };
+    let loader = Arc::new(tensa_server::video::WanLoader::new(
+        backend,
+        model_dir.to_path_buf(),
+        variant,
+        tokenizer_path,
+    ));
+    models.register_model(
+        tensa_runtime::ModelDescriptor {
+            id: args.model_id.clone(),
+            family: "wan".to_owned(),
+            capabilities: vec![tensa_runtime::ModelCapability::Video],
+            estimated_bytes,
+            source_path: Some(model_dir.to_path_buf()),
+            default_keep_alive_s: None,
+        },
+        loader,
+    );
+}
+
+/// Registers a FLUX.1-schnell text-to-image checkpoint with tensa's runtime manager.
+fn register_flux(
+    backend: Arc<tensa::DefaultBackend>,
+    models: &tensa_runtime::ModelManager,
+    args: &ServeArgs,
+    model_dir: &Path,
+) {
+    let loader = Arc::new(tensa_server::image::FluxLoader::new(
+        backend,
+        model_dir.to_path_buf(),
+    ));
+    models.register_model(
+        tensa_runtime::ModelDescriptor {
+            id: args.model_id.clone(),
+            family: "flux-schnell".to_owned(),
+            capabilities: vec![tensa_runtime::ModelCapability::Image],
+            estimated_bytes: 24 * GIB,
+            source_path: Some(model_dir.to_path_buf()),
+            default_keep_alive_s: None,
+        },
+        loader,
+    );
+}
+
+/// Registers an Unlimited-SVG image-to-SVG checkpoint with tensa's runtime manager.
+fn register_unlimited_svg(
+    backend: Arc<tensa::DefaultBackend>,
+    models: &tensa_runtime::ModelManager,
+    args: &ServeArgs,
+    model_dir: &Path,
+) {
+    let loader = Arc::new(tensa_server::svg::UnlimitedSvgLoader::new(
+        backend,
+        model_dir.to_path_buf(),
+        unlimited_svg_core::Precision::Q8,
+        18_432,
+    ));
+    models.register_model(
+        tensa_runtime::ModelDescriptor {
+            id: args.model_id.clone(),
+            family: "unlimited-svg".to_owned(),
+            capabilities: vec![tensa_runtime::ModelCapability::Svg],
+            estimated_bytes: 4_000 * 1024 * 1024,
+            source_path: Some(model_dir.to_path_buf()),
+            default_keep_alive_s: None,
+        },
+        loader,
+    );
+}
+
+/// Registers a Cohere Transcribe 2 ASR checkpoint with tensa's shared runtime lifecycle manager.
+fn register_cohere_asr(
+    backend: Arc<tensa::DefaultBackend>,
+    models: &tensa_runtime::ModelManager,
+    args: &ServeArgs,
+    model_dir: &Path,
+) {
+    let lower_id = args.model_id.to_ascii_lowercase();
+    let lower_dir = model_dir.to_string_lossy().to_ascii_lowercase();
+    let estimated_bytes = if lower_id.contains("nano") || lower_dir.contains("nano") {
+        1_200 * 1024 * 1024
+    } else {
+        4_200 * 1024 * 1024
+    };
+    let loader = Arc::new(tensa_server::asr::CohereAsrLoader::new(
+        backend,
+        cohere_transcribe::Precision::Bf16,
+    ));
+    tracing::info!(
+        model_id = %args.model_id,
+        dir = %model_dir.display(),
+        estimated_mib = estimated_bytes / (1024 * 1024),
+        "registered Cohere Transcribe 2 ASR model"
+    );
+    models.register_model(
+        tensa_runtime::ModelDescriptor {
+            id: args.model_id.clone(),
+            family: "cohere-asr".to_owned(),
+            capabilities: vec![tensa_runtime::ModelCapability::Asr],
+            estimated_bytes,
+            source_path: Some(model_dir.to_path_buf()),
+            default_keep_alive_s: None,
+        },
+        loader,
+    );
 }
 
 /// Registers a Gemma4 MLX chat model with tensa's shared runtime lifecycle manager.
@@ -450,6 +896,7 @@ fn register_gemma4(
     model_dir: &Path,
 ) -> Result<()> {
     let config = tensa_server::gemma4::Config {
+        no_vision: args.no_vision,
         model_id: args.model_id.clone(),
         model_dir: model_dir.to_path_buf(),
         max_body_bytes: 128 * 1024 * 1024,
@@ -561,6 +1008,7 @@ mod tests {
     fn qwen4_config_registers_model_id_aliases() {
         let model_id = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp";
         let args = ServeArgs {
+            no_vision: false,
             bind: "127.0.0.1:0".parse().unwrap(),
             model_dir: None,
             model_id: model_id.to_owned(),
@@ -599,6 +1047,7 @@ mod tests {
     fn qwen4_compact_profile_enables_3bit_ple_and_unwired_residency() {
         let model_id = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp";
         let args = ServeArgs {
+            no_vision: false,
             bind: "127.0.0.1:0".parse().unwrap(),
             model_dir: None,
             model_id: model_id.to_owned(),
@@ -631,5 +1080,104 @@ mod tests {
         assert_eq!(cfg.vocab_filter, qwen4_rs_core::VocabFilter::ZhEn);
         assert_eq!(cfg.lm_head_bits, qwen4_rs_core::LmHeadBits::Bits4);
         assert!(!cfg.ple_resident);
+    }
+
+    #[test]
+    fn detect_model_family_recognizes_cohere_asr_gemma4_and_qwen4() {
+        let base = std::env::temp_dir().join(format!("tensamo-family-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let asr_dir = base.join("asr");
+        std::fs::create_dir_all(&asr_dir).unwrap();
+        std::fs::write(
+            asr_dir.join("config.json"),
+            r#"{"architectures":["CohereAsrV2ForConditionalGeneration"],"alignment_head_config":{"vocab_size":14965}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_model_family(&asr_dir, "CohereLabs/cohere-transcribe-2.0-nano").unwrap(),
+            "cohere-asr"
+        );
+
+        let gemma_dir = base.join("gemma");
+        std::fs::create_dir_all(&gemma_dir).unwrap();
+        std::fs::write(
+            gemma_dir.join("config.json"),
+            r#"{"text_config":{"model_type":"gemma4_text"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_model_family(&gemma_dir, "unsloth/gemma-4-E4B-it-UD-MLX-4bit").unwrap(),
+            "gemma4"
+        );
+
+        let qwen_dir = base.join("qwen");
+        std::fs::create_dir_all(&qwen_dir).unwrap();
+        std::fs::write(
+            qwen_dir.join("config.json"),
+            r#"{"model_type":"qwen4_moe"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_model_family(&qwen_dir, "mlx-community/Qwen4-35B-A3B-oQ4e-mtp").unwrap(),
+            "qwen4"
+        );
+
+        let decider_dir = base.join("decider");
+        std::fs::create_dir_all(&decider_dir).unwrap();
+        std::fs::write(decider_dir.join("decision_config.json"), "{}").unwrap();
+        assert_eq!(
+            detect_model_family(&decider_dir, "StrandsAgents/strands-decider-E2B-gemma4-v2-2611")
+                .unwrap(),
+            "strands-decider"
+        );
+
+        let indextts_dir = base.join("indextts");
+        std::fs::create_dir_all(&indextts_dir).unwrap();
+        std::fs::write(indextts_dir.join("cfm_estimator.safetensors"), "x").unwrap();
+        assert_eq!(
+            detect_model_family(&indextts_dir, "yunfengwang/IndexTTS-2.5-mlx").unwrap(),
+            "index-tts"
+        );
+
+        let flux_dir = base.join("flux");
+        std::fs::create_dir_all(&flux_dir).unwrap();
+        std::fs::write(flux_dir.join("flux1-schnell.safetensors"), "x").unwrap();
+        assert_eq!(
+            detect_model_family(&flux_dir, "black-forest-labs/FLUX.1-schnell").unwrap(),
+            "flux-schnell"
+        );
+
+        let music_dir = base.join("music");
+        std::fs::create_dir_all(music_dir.join("dit")).unwrap();
+        std::fs::create_dir_all(music_dir.join("lm")).unwrap();
+        assert_eq!(
+            detect_model_family(&music_dir, "ACE-Music/ACE-Music-V1-Flash").unwrap(),
+            "ace-music"
+        );
+
+        let vox_dir = base.join("vox");
+        std::fs::create_dir_all(&vox_dir).unwrap();
+        assert_eq!(
+            detect_model_family(&vox_dir, "mlx-community/VoxCPM2-8bit").unwrap(),
+            "voxcpm"
+        );
+
+        let svg_dir = base.join("svg");
+        std::fs::create_dir_all(&svg_dir).unwrap();
+        assert_eq!(
+            detect_model_family(&svg_dir, "baidu/Unlimited-SVG").unwrap(),
+            "unlimited-svg"
+        );
+
+        let fish_dir = base.join("fish");
+        std::fs::create_dir_all(&fish_dir).unwrap();
+        assert_eq!(
+            detect_model_family(&fish_dir, "fishaudio/realtime1-mini-atd").unwrap(),
+            "fish-realtime"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

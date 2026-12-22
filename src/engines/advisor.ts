@@ -1,5 +1,5 @@
 import type { HardwareProfile } from "tensamo-native";
-import type { EngineId, ModelDescriptor } from "./catalog";
+import { isAsrModel, isNonChatModel, modelCapability, type EngineId, type ModelDescriptor } from "./catalog";
 import { resolvedLocale } from "../i18n";
 
 export type WorkloadGoal = "solo" | "balanced" | "context" | "throughput";
@@ -93,17 +93,19 @@ export function defaultTuningForHardware(
         : Math.min(model.nativeContext, 131_072);
 
   const isGemma4 = model.architecture.toLowerCase().includes("gemma4");
-  const maxConcurrency = isGemma4
-    ? 1
-    : goal === "throughput"
-      ? 8
-      : goal === "solo"
-        ? 2
-        : 4;
+  const isNonChat = isNonChatModel(model);
+  const maxConcurrency =
+    isGemma4 || isNonChat
+      ? 1
+      : goal === "throughput"
+        ? 8
+        : goal === "solo"
+          ? 2
+          : 4;
 
   // Tensa loads the full PLE table into unified RAM (no SSD streaming).
   // On < 64 GB Macs, default Qwen4 to `compact` (3-bit PLE + 4-bit dense + zh-en vocab) to avoid OOM.
-  const needCompactPle = model.hasPle && ramGb < 64;
+  const needCompactPle = !isGemma4 && !isNonChat && model.hasPle && ramGb < 64;
   const tensaProfile: TuningConfig["tensaProfile"] = needCompactPle
     ? "compact"
     : goal === "solo"
@@ -111,7 +113,7 @@ export function defaultTuningForHardware(
       : goal === "context"
         ? "compact"
         : "balanced";
-  const tensaMtp = model.hasMtp || isQwen4;
+  const tensaMtp = !isNonChat && (model.hasMtp || isQwen4);
   const tensaMtpDepth: 1 | 2 | 3 =
     goal === "solo" ? 3 : goal === "throughput" ? 2 : 2;
   const tensaDenseBits: TuningConfig["tensaDenseBits"] = needCompactPle
@@ -121,7 +123,7 @@ export function defaultTuningForHardware(
       : "native";
   // Qwen4 PLE table is ~10-11 GB; keep resident only on >=64 GB Macs (matching Tensa Balanced/Fast/Compact defaults).
   const tensaPleResident =
-    model.hasPle && ramGb >= 64 && goal === "solo" && model.sizeBytes <= 40e9;
+    !isNonChat && model.hasPle && ramGb >= 64 && goal === "solo" && model.sizeBytes <= 40e9;
 
   // Splash optimal flags for Apple Silicon (Apple9 = M3/M4, Apple10 = M5+)
   const splashKvFormat: TuningConfig["splashKvFormat"] =
@@ -137,15 +139,19 @@ export function defaultTuningForHardware(
     model.hasPle && ramGb >= 46 ? "on" : "auto";
 
   return {
-    maxContext: engine === "splash" && goal === "balanced" ? 0 : baseContext,
-    noVision: goal === "context" || goal === "throughput" ? true : false,
+    maxContext: isNonChat
+      ? model.nativeContext
+      : engine === "splash" && goal === "balanced"
+        ? 0
+        : baseContext,
+    noVision: (isNonChat && !model.hasVision) || goal === "context" || goal === "throughput" ? true : false,
     maxConcurrency,
     memoryBudgetGib: 0,
 
-    tensaProfile,
+    tensaProfile: isGemma4 || isNonChat ? "native" : tensaProfile,
     tensaMtp,
     tensaMtpDepth,
-    tensaDenseBits,
+    tensaDenseBits: isGemma4 || isNonChat ? "native" : tensaDenseBits,
     tensaPleResident,
 
     splashKvFormat,
@@ -176,6 +182,8 @@ export function estimateMemory(
       ? Math.min(tuning.maxContext, model.maxContext)
       : Math.min(model.nativeContext, 131_072);
 
+  const gemma = engine === "tensa" && model.architecture.toLowerCase().includes("gemma4");
+  const isNonChat = engine === "tensa" && isNonChatModel(model);
   let weightsBytes = model.sizeBytes;
   if (engine === "splash") {
     if (model.streamedBytes > 0 && tuning.splashPleMemory !== "off") {
@@ -183,6 +191,11 @@ export function estimateMemory(
       weightsBytes =
         model.sizeBytes - model.streamedBytes + Math.min(model.streamedBytes, streamCache);
     }
+  } else if (isNonChat) {
+    weightsBytes = model.sizeBytes;
+  } else if (gemma) {
+    // The MLX shards already include vision. Qwen profile discounts do not apply.
+    weightsBytes = Math.max(0, model.sizeBytes - model.visionBytes);
   } else {
     // Tensa loads the PLE table into unified RAM (StorageModeShared), not SSD streaming.
     // `--profile compact` requantizes PLE shard-by-shard to 3-bit (~37.5% smaller).
@@ -211,15 +224,26 @@ export function estimateMemory(
       : 1.05; // Tensa INT8 GDN + QSA sparse KV
 
   const laneFactor = Math.max(1, Math.min(4, tuning.maxConcurrency * 0.5));
-  const kvBytes = model.kvElementsPerToken * kvBytesPerEl * effectiveContext * (laneFactor * 0.45);
-  const reserveBytes = engine === "splash" ? 2.1e9 : 1.4e9;
+  const kvAt = (context: number) =>
+    isNonChat
+      ? 0
+      : gemma
+        ? 2 * (model.kvElementsPerToken * context +
+            (model.slidingKvElementsPerToken ?? 0) * Math.min(context, 512))
+        : model.kvElementsPerToken * kvBytesPerEl * context * (laneFactor * 0.45);
+  const kvBytes = kvAt(effectiveContext);
+  const reserveBytes = isNonChat
+    ? Math.min(1.0e9, Math.max(320e6, model.sizeBytes * 0.15))
+    : engine === "splash"
+      ? 2.1e9
+      : 1.4e9;
   const totalBytes = weightsBytes + visionBytes + draftBytes + kvBytes + reserveBytes;
   const ratio = budgetBytes > 0 ? totalBytes / budgetBytes : 1;
 
   let status: MemoryEstimate["status"] = "fits";
   if (ratio > 1.0) {
     // Check if shrinking context to 32K fits
-    const shortKv = model.kvElementsPerToken * kvBytesPerEl * 32_768 * 0.45;
+    const shortKv = gemma ? kvAt(32_768) : model.kvElementsPerToken * kvBytesPerEl * 32_768 * 0.45;
     const shortTotal = weightsBytes + visionBytes + draftBytes + shortKv + reserveBytes;
     status = shortTotal <= budgetBytes ? "shorter" : "overflow";
   } else if (ratio >= 0.88) {
@@ -261,7 +285,46 @@ export function estimatePerformance(
   const zh = resolvedLocale() === "zh-Hans";
   const reasons: string[] = [];
 
-  if (engine === "tensa") {
+  if (engine === "tensa" && isAsrModel(model)) {
+    pills.push("BF16", "14-Lang ASR", "10ms Align");
+    reasons.push(
+      zh
+        ? `纯 Rust Metal Conformer 语音转文字，${hw.chipName} 常驻约 1.2–1.6 GiB，空闲自动归零`
+        : `Pure-Rust Metal Conformer ASR on ${hw.chipName} (~1.2–1.6 GiB resident, 0 GiB idle unload)`,
+    );
+    return {
+      engine,
+      decodeTps: 2100,
+      prefillTps: 100,
+      ttftMs: Math.round(50 / Math.sqrt(gpuScale)),
+      memory,
+      tuning,
+      summaryPills: pills,
+      reasons,
+    };
+  } else if (engine === "tensa" && isNonChatModel(model)) {
+    const cap = modelCapability(model).toUpperCase();
+    pills.push(model.variant, cap, "0 GiB Idle");
+    reasons.push(
+      zh
+        ? `纯 Rust Metal 原生 ${cap} 引擎，${hw.chipName} 按需加载并在空闲时归零显存`
+        : `Pure-Rust Metal native ${cap} runtime on ${hw.chipName} with on-demand load & 0 GiB idle unload`,
+    );
+    return {
+      engine,
+      decodeTps: Math.round(Math.max(20, Math.min(400, rawTps)) * 10) / 10,
+      prefillTps: Math.round(250 * gpuScale),
+      ttftMs: Math.round(120 / Math.sqrt(gpuScale)),
+      memory,
+      tuning,
+      summaryPills: pills,
+      reasons,
+    };
+  } else if (engine === "tensa" && model.architecture.toLowerCase().includes("gemma4")) {
+    pills.push(model.variant, "BF16 KV");
+    if (model.hasVision && !tuning.noVision) pills.push(zh ? "视觉" : "Vision");
+    prefillMult = gpuScale;
+  } else if (engine === "tensa") {
     const mtpBoost = tuning.tensaMtp
       ? tuning.tensaMtpDepth === 3
         ? 1.66
@@ -424,6 +487,30 @@ export function buildAutoTuneCandidates(
   const ramGb = hw.totalMemoryBytes / 1e9;
 
   if (engine === "tensa") {
+    if (isNonChatModel(model)) {
+      const cap = modelCapability(model);
+      return [{
+        id: `tensa-${cap}-native`,
+        label: isAsrModel(model) ? "BF16 · 14-Lang ASR" : model.variant,
+        tuning: {
+          ...base,
+          tensaProfile: "native",
+          tensaMtp: false,
+          tensaDenseBits: "native",
+          tensaPleResident: false,
+          noVision: !model.hasVision,
+          maxConcurrency: 1,
+        },
+      }];
+    }
+    if (model.architecture.toLowerCase().includes("gemma4")) {
+      // The Gemma loader uses the checkpoint's native quantization and has no MTP head.
+      return [{
+        id: "gemma4-native",
+        label: model.variant,
+        tuning: { ...base, tensaProfile: "native", tensaMtp: false, tensaDenseBits: "native", maxConcurrency: 1 },
+      }];
+    }
     if (model.hasPle && ramGb < 64) {
       return [
         {

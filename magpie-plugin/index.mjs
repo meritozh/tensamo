@@ -101,6 +101,15 @@ function normalizePathname(pathname) {
   const p = pathname.startsWith("/") ? pathname : `/${pathname}`;
   if (p === "/messages" || p.startsWith("/messages/")) return `/v1${p}`;
   if (p === "/chat/completions" || p.startsWith("/chat/completions/")) return `/v1${p}`;
+  if (p === "/audio/transcriptions" || p.startsWith("/audio/transcriptions/")) return `/v1${p}`;
+  if (p === "/audio/transcribe/dual" || p.startsWith("/audio/transcribe/dual/")) return `/v1${p}`;
+  if (p === "/audio/align" || p.startsWith("/audio/align/")) return `/v1${p}`;
+  if (p === "/audio/speech" || p.startsWith("/audio/speech/")) return `/v1${p}`;
+  if (p === "/images/generations" || p.startsWith("/images/generations/")) return `/v1${p}`;
+  if (p === "/music/generations" || p.startsWith("/music/generations/")) return `/v1${p}`;
+  if (p === "/videos/generations" || p.startsWith("/videos/generations/")) return `/v1${p}`;
+  if (p === "/svg/vectorize" || p.startsWith("/svg/vectorize/")) return `/v1${p}`;
+  if (p === "/decide" || p.startsWith("/decide/")) return `/v1${p}`;
   if (p === "/responses" || p.startsWith("/responses/")) return `/v1${p}`;
   if (p === "/completions" || p.startsWith("/completions/")) return `/v1${p}`;
   if (p === "/models" || p.startsWith("/models/")) return `/v1${p}`;
@@ -125,7 +134,9 @@ function buildModelEntry(runtime) {
   const model = runtime.model;
   const ctx = Number(model.context);
   const contextLimit = Number.isFinite(ctx) && ctx > 0 ? Math.floor(ctx) : DEFAULT_CONTEXT;
-  const hasVision = Boolean(model.hasVision);
+  const lowerId = String(model.id).toLowerCase();
+  const isAsr = lowerId.includes("cohere-transcribe") || lowerId.includes("cohere_asr");
+  const hasVision = !isAsr && Boolean(model.hasVision);
   const tag = runtime.engine === "tensa" ? "Tensa · Local" : "Splash · Local";
   return {
     id: model.id,
@@ -136,8 +147,9 @@ function buildModelEntry(runtime) {
       url: PLACEHOLDER_OPENAI_URL,
       npm: "@ai-sdk/openai-compatible",
     },
-    also:
-      runtime.engine === "splash" || String(model.id).toLowerCase().includes("qwen4")
+    also: isAsr
+      ? ["@ai-sdk/openai"]
+      : runtime.engine === "splash" || lowerId.includes("qwen4")
         ? ["@ai-sdk/anthropic", "@ai-sdk/openai"]
         : ["@ai-sdk/anthropic"],
     cost: {
@@ -151,14 +163,14 @@ function buildModelEntry(runtime) {
       output: DEFAULT_OUTPUT,
     },
     capabilities: {
-      temperature: true,
-      reasoning: Boolean(model.reasoning),
-      attachment: hasVision,
-      toolcall: true,
+      temperature: !isAsr,
+      reasoning: !isAsr && Boolean(model.reasoning),
+      attachment: hasVision || isAsr,
+      toolcall: !isAsr,
       input: {
-        text: true,
+        text: !isAsr,
         image: hasVision,
-        audio: false,
+        audio: isAsr,
         video: false,
         pdf: false,
       },

@@ -129,22 +129,31 @@ fn candidate_hf_hub_dirs() -> Vec<PathBuf> {
 
 fn resolve_latest_snapshot(model_root: &Path) -> Option<PathBuf> {
     let snapshots = model_root.join("snapshots");
-    if !snapshots.is_dir() {
-        return None;
-    }
-    let refs_main = model_root.join("refs/main");
-    if let Ok(rev) = fs::read_to_string(&refs_main) {
-        let rev = rev.trim();
-        let candidate = snapshots.join(rev);
-        if candidate.is_dir() {
-            return Some(candidate);
+    if snapshots.is_dir() {
+        let refs_main = model_root.join("refs/main");
+        if let Ok(rev) = fs::read_to_string(&refs_main) {
+            let rev = rev.trim();
+            let candidate = snapshots.join(rev);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+        if let Some(found) = fs::read_dir(&snapshots)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.is_dir())
+        {
+            return Some(found);
         }
     }
-    fs::read_dir(&snapshots)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.is_dir())
+    let local = model_root.join("local");
+    if local.is_dir() {
+        return Some(local);
+    }
+    None
 }
 
 fn inspect_snapshot(id: &str, owner: &str, repo: &str, snapshot: &Path) -> Option<LocalModelInfo> {
@@ -153,24 +162,49 @@ fn inspect_snapshot(id: &str, owner: &str, repo: &str, snapshot: &Path) -> Optio
     let mut has_gguf = false;
     let mut has_mmproj = false;
 
-    if let Ok(entries) = fs::read_dir(snapshot) {
+    fn scan_weight_files(
+        dir: &Path,
+        depth: usize,
+        total_bytes: &mut u64,
+        has_safetensors: &mut bool,
+        has_gguf: &mut bool,
+        has_mmproj: &mut bool,
+    ) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
             let meta = fs::metadata(&path).ok(); // follows symlinks into blobs/
+            if meta.as_ref().is_some_and(|m| m.is_dir()) {
+                if depth < 2 && !fname.starts_with('.') {
+                    scan_weight_files(&path, depth + 1, total_bytes, has_safetensors, has_gguf, has_mmproj);
+                }
+                continue;
+            }
             let len = meta.map(|m| m.len()).unwrap_or(0);
             if fname.ends_with(".safetensors") {
-                has_safetensors = true;
-                total_bytes = total_bytes.saturating_add(len);
+                *has_safetensors = true;
+                *total_bytes = total_bytes.saturating_add(len);
             } else if fname.ends_with(".gguf") {
-                has_gguf = true;
+                *has_gguf = true;
                 if fname.contains("mmproj") {
-                    has_mmproj = true;
+                    *has_mmproj = true;
                 }
-                total_bytes = total_bytes.saturating_add(len);
+                *total_bytes = total_bytes.saturating_add(len);
             }
         }
     }
+
+    scan_weight_files(
+        snapshot,
+        0,
+        &mut total_bytes,
+        &mut has_safetensors,
+        &mut has_gguf,
+        &mut has_mmproj,
+    );
 
     if !has_safetensors && !has_gguf {
         return None;
@@ -188,7 +222,7 @@ fn inspect_snapshot(id: &str, owner: &str, repo: &str, snapshot: &Path) -> Optio
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok());
 
-    let architecture = extract_architecture(config_val.as_ref(), repo);
+    let architecture = extract_architecture(config_val.as_ref(), repo, snapshot);
     let native_context = extract_context(config_val.as_ref());
     let has_vision = has_mmproj || extract_has_vision(config_val.as_ref());
     let has_mtp = extract_has_mtp(config_val.as_ref(), repo);
@@ -218,8 +252,56 @@ fn inspect_snapshot(id: &str, owner: &str, repo: &str, snapshot: &Path) -> Optio
     })
 }
 
-fn extract_architecture(cfg: Option<&Value>, repo: &str) -> String {
+fn extract_architecture(cfg: Option<&Value>, repo: &str, snapshot: &Path) -> String {
+    let lower = repo.to_ascii_lowercase();
+    if snapshot.join("decision_config.json").is_file() || lower.contains("strands-decider") {
+        return "strands_decider".to_owned();
+    }
+    if snapshot.join("cfm_estimator.safetensors").is_file() || lower.contains("indextts") {
+        return "index_tts".to_owned();
+    }
+    if snapshot.join("flux1-schnell.safetensors").is_file()
+        || lower.contains("flux.1-schnell")
+        || lower.contains("flux-schnell")
+    {
+        return "flux_schnell".to_owned();
+    }
+    if snapshot.join("diffusion_models").is_dir() || lower.contains("ltx-2") {
+        return "ltx".to_owned();
+    }
+    if snapshot.join("split_files").is_dir()
+        || lower.contains("wan_2.2")
+        || lower.contains("wan-2.2")
+        || lower.contains("wan2.2")
+    {
+        return "wan".to_owned();
+    }
+    if (snapshot.join("dit").is_dir() && snapshot.join("lm").is_dir())
+        || lower.contains("ace-music")
+    {
+        return "ace_music".to_owned();
+    }
+    if lower.contains("voxcpm") {
+        return "voxcpm".to_owned();
+    }
+    if lower.contains("unlimited-svg") {
+        return "unlimited_svg".to_owned();
+    }
+    if lower.contains("realtime1-mini") || lower.contains("fish-realtime") {
+        return "fish_realtime".to_owned();
+    }
     if let Some(v) = cfg {
+        if v.get("alignment_head_config").is_some()
+            || v.get("architectures")
+                .and_then(|a| a.as_array())
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str())
+                        .any(|s| s.to_ascii_lowercase().contains("cohereasr"))
+                })
+        {
+            return "cohere_asr".to_owned();
+        }
         if let Some(mt) = v.get("model_type").and_then(|x| x.as_str()) {
             return mt.to_owned();
         }
@@ -231,8 +313,9 @@ fn extract_architecture(cfg: Option<&Value>, repo: &str) -> String {
             return mt.to_owned();
         }
     }
-    let lower = repo.to_ascii_lowercase();
-    if lower.contains("qwen4") {
+    if lower.contains("cohere-transcribe") || lower.contains("cohere_asr") {
+        "cohere_asr".to_owned()
+    } else if lower.contains("qwen4") {
         "qwen4".to_owned()
     } else if lower.contains("qwen3.8") || lower.contains("qwen3_8") {
         "qwen3_8".to_owned()
@@ -365,13 +448,35 @@ fn classify_engines(arch: &str, format: &str, repo: &str) -> (Vec<String>, Strin
     let r = repo.to_ascii_lowercase();
     let mut engines = Vec::new();
 
-    // Tensa's Metal host accepts MLX affine checkpoints for both Qwen4 and Gemma4 text models.
-    // The model family is read from config.json first, with the repository name as a fallback.
+    // Tensa's Metal host compiles all default Tensa model families unconditionally so users
+    // choose which models to download and load at runtime.
     let is_tensa_family = a.contains("qwen4")
         || a.contains("gemma4")
+        || a.contains("cohere_asr")
+        || a.contains("cohere_transcribe")
+        || a.contains("voxcpm")
+        || a.contains("index_tts")
+        || a.contains("ace_music")
+        || a.contains("ltx")
+        || a.contains("wan")
+        || a.contains("flux_schnell")
+        || a.contains("unlimited_svg")
+        || a.contains("fish_realtime")
+        || a.contains("strands_decider")
         || r.contains("qwen4")
         || r.contains("gemma-4")
-        || r.contains("gemma4");
+        || r.contains("gemma4")
+        || r.contains("cohere-transcribe")
+        || r.contains("voxcpm")
+        || r.contains("indextts")
+        || r.contains("ace-music")
+        || r.contains("ltx-2")
+        || r.contains("wan_2.2")
+        || r.contains("wan-2.2")
+        || r.contains("flux.1-schnell")
+        || r.contains("unlimited-svg")
+        || r.contains("realtime1-mini")
+        || r.contains("strands-decider");
     let tensa_ok = is_tensa_family && format == "mlx";
     // Splash supports Qwen3.5/3.6/3.8/4, Flint, Inkling2 in GGUF or MLX.
     let splash_ok = a.contains("qwen3_5")
@@ -398,7 +503,7 @@ fn classify_engines(arch: &str, format: &str, repo: &str) -> (Vec<String>, Strin
             "Architecture '{arch}' ({format}) is not natively supported by Tensa or Splash yet."
         )
     } else if !tensa_ok {
-        "Supported natively by Splash (Tensa requires an MLX Qwen4/Gemma4 checkpoint).".to_owned()
+        "Supported natively by Splash (Tensa uses safetensors/MLX checkpoints for its supported model families).".to_owned()
     } else if !splash_ok {
         "Supported natively by Tensa (Splash does not support this architecture).".to_owned()
     } else {

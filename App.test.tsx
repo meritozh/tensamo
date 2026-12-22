@@ -297,6 +297,28 @@ test("uses compact 3-bit PLE by default on 48GB Macs and accurately estimates Te
     recommendedWorkingSetBytes: 48e9,
   };
 
+  const gemma = merged.find((m) => m.id === "unsloth/gemma-4-E4B-it-UD-MLX-4bit")!;
+  expect(gemma.supportedEngines).toEqual(["tensa"]);
+  expect(gemma.hasVision).toBe(true);
+  const tuning = defaultTuningForHardware(hw48, "tensa", gemma, "solo");
+  expect(tuning.maxConcurrency).toBe(1);
+  const vision = estimateMemory(hw48, "tensa", gemma, tuning);
+  const text = estimateMemory(hw48, "tensa", gemma, { ...tuning, noVision: true });
+  expect(vision.weightsBytes + vision.visionBytes).toBe(gemma.sizeBytes);
+  expect(vision.totalBytes - text.totalBytes).toBe(gemma.visionBytes);
+
+  const asr = merged.find((m) => m.id === "CohereLabs/cohere-transcribe-2.0-nano")!;
+  expect(asr).toBeDefined();
+  expect(asr.supportedEngines).toEqual(["tensa"]);
+  expect(asr.capability).toBe("asr");
+  const asrTuning = defaultTuningForHardware(hw48, "tensa", asr, "solo");
+  expect(asrTuning.maxConcurrency).toBe(1);
+  expect(asrTuning.tensaMtp).toBe(false);
+  const asrMem = estimateMemory(hw48, "tensa", asr, asrTuning);
+  expect(asrMem.kvBytes).toBe(0);
+  expect(asrMem.totalBytes).toBeLessThan(2e9);
+  expect(asrMem.status).toBe("fits");
+
   const tuning48 = defaultTuningForHardware(hw48, "tensa", qwen!, "solo");
   const tuning64 = defaultTuningForHardware(hw64, "tensa", qwen!, "solo");
   expect(tuning48.tensaProfile).toBe("compact");

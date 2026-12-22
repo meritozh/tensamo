@@ -147,6 +147,30 @@ describe("magpie-plugin-tensamo", () => {
     expect(q.capabilities.reasoning).toBe(true);
     expect(q.tag).toBe("Splash · Local");
     expect(q.tag.length).toBeLessThanOrEqual(16);
+
+    // Live Tensa (Cohere ASR)
+    writeRuntime({
+      version: 1,
+      status: "ready",
+      engine: "tensa",
+      enginePid: process.pid,
+      baseUrl: "http://127.0.0.1:45680",
+      token: "sk-asr",
+      model: {
+        id: "CohereLabs/cohere-transcribe-2.0-nano",
+        name: "Cohere Transcribe 2.0 Nano",
+        context: 4096,
+        hasVision: false,
+        reasoning: false,
+      },
+    });
+    const asrModels = await plugin.provider.models();
+    const asr = asrModels["CohereLabs/cohere-transcribe-2.0-nano"];
+    expect(asr).toBeDefined();
+    expect(asr.also).toEqual(["@ai-sdk/openai"]);
+    expect(asr.capabilities.input.audio).toBe(true);
+    expect(asr.capabilities.input.image).toBe(false);
+    expect(asr.capabilities.toolcall).toBe(false);
   });
 
   test("rewriteTargetUrl normalizes OpenAI/Anthropic/Responses paths onto live baseUrl", () => {
@@ -165,6 +189,9 @@ describe("magpie-plugin-tensamo", () => {
     expect(_internal.rewriteTargetUrl("http://127.0.0.1:1/models", "http://127.0.0.1:54321")).toBe(
       "http://127.0.0.1:54321/v1/models",
     );
+    expect(
+      _internal.rewriteTargetUrl("http://127.0.0.1:1/audio/transcriptions", "http://127.0.0.1:54321"),
+    ).toBe("http://127.0.0.1:54321/v1/audio/transcriptions");
   });
 
   test("loader fetch returns 503 when stopped, rewrites URL and injects Bearer token when live, and supports usage/unload", async () => {

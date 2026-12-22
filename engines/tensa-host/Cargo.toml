@@ -15,12 +15,18 @@ path = "src/main.rs"
 
 [dependencies]
 # tensa, tracking the `dev` branch of github.com/meritozh/tensa.
+# Enable all default model capabilities so users can download and load any Tensa model at runtime.
 tensa = { git = "https://github.com/meritozh/tensa", branch = "dev" }
 tensa-core = { git = "https://github.com/meritozh/tensa", branch = "dev" }
 tensa-runtime = { git = "https://github.com/meritozh/tensa", branch = "dev" }
-tensa-server = { git = "https://github.com/meritozh/tensa", branch = "dev", default-features = false, features = ["qwen4", "gemma4"] }
+tensa-server = { git = "https://github.com/meritozh/tensa", branch = "dev" }
+ace-music-rs-core = { git = "https://github.com/meritozh/tensa", branch = "dev" }
+cohere-transcribe = { git = "https://github.com/meritozh/tensa", branch = "dev" }
+ltx-pipeline = { git = "https://github.com/meritozh/tensa", branch = "dev" }
 qwen4-rs-core = { git = "https://github.com/meritozh/tensa", branch = "dev" }
 qwen4-rs-tokenizer = { git = "https://github.com/meritozh/tensa", branch = "dev" }
+unlimited-svg-core = { git = "https://github.com/meritozh/tensa", branch = "dev" }
+wan-core = { git = "https://github.com/meritozh/tensa", branch = "dev" }
 
 anyhow = "1"
 arc-swap = "1.9"

@@ -698,6 +698,9 @@ fn start_real_tensa(
             args.push(model_dir);
         }
     }
+    if cfg.no_vision {
+        args.push("--no-vision".to_owned());
+    }
     if cfg.offline {
         args.push("--offline".to_owned());
     }

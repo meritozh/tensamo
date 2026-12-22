@@ -14,6 +14,7 @@ import {
 } from "tensamo-native";
 import {
   CURATED_MODELS,
+  isAsrModel,
   mergeLocalAndCatalog,
   normalizeCustomModelId,
   type EngineId,
@@ -999,6 +1000,44 @@ export function clearLogs() {
   } catch {}
 }
 
+/** Builds a minimal 0.5s 16 kHz mono 16-bit silent PCM WAV wrapped in multipart/form-data. */
+function buildAsrProbeMultipart(modelId: string): { contentType: string; body: Uint8Array } {
+  const sampleRate = 16_000;
+  const numSamples = 8_000; // 0.5 s
+  const dataBytes = numSamples * 2;
+  const wav = new Uint8Array(44 + dataBytes);
+  const view = new DataView(wav.buffer);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) wav[off + i] = s.charCodeAt(i);
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataBytes, true);
+
+  const boundary = "----TensamoAsrProbeBoundary";
+  const enc = new TextEncoder();
+  const part1 = enc.encode(
+    `--${boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n${modelId}\r\n` +
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="probe.wav"\r\nContent-Type: audio/wav\r\n\r\n`,
+  );
+  const part2 = enc.encode(`\r\n--${boundary}--\r\n`);
+  const body = new Uint8Array(part1.length + wav.length + part2.length);
+  body.set(part1, 0);
+  body.set(wav, part1.length);
+  body.set(part2, part1.length + wav.length);
+  return { contentType: `multipart/form-data; boundary=${boundary}`, body };
+}
+
 // --- Quick test prompt & Benchmarks (Measure + Auto-Tune) ---
 export async function sendTestPrompt() {
   if (!isServerRunning()) {
@@ -1008,11 +1047,31 @@ export async function sendTestPrompt() {
   }
   try {
     const started = Date.now();
+    const model = selectedModel();
+    if (isAsrModel(model)) {
+      const { contentType, body } = buildAsrProbeMultipart(model.id);
+      const headers = internalHeaders(false);
+      headers["Content-Type"] = contentType;
+      const res = await fetch(`${internalBaseUrl()}/v1/audio/transcriptions`, {
+        method: "POST",
+        headers,
+        body,
+      });
+      if (res.ok) {
+        const elapsedMs = Math.max(1, Date.now() - started);
+        lastObservedTtftMs = elapsedMs;
+        await pollTick();
+        refreshLogs();
+      } else {
+        showNotice(`ASR HTTP ${res.status}`);
+      }
+      return;
+    }
     const res = await fetch(`${internalBaseUrl()}/v1/chat/completions`, {
       method: "POST",
       headers: internalHeaders(true),
       body: JSON.stringify({
-        model: selectedModel().id,
+        model: model.id,
         stream: false,
         max_tokens: 48,
         messages: [
