@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds engines/bin/tensamo-tensa-host (linking meritozh/tensa dev branch as a Rust library).
 # Idempotent: skips rebuilding when the binary exists and all source/lockfile inputs are unchanged.
-# Pass --force (or FORCE=1) to force a rebuild.
+# Pass --force (or FORCE=1) to refresh meritozh/tensa dev in Cargo.lock and force a rebuild.
 set -euo pipefail
 
 FORCE="${FORCE:-0}"
@@ -69,6 +69,11 @@ if ! xcrun -f metal >/dev/null 2>&1 || ! xcodebuild -showComponent MetalToolchai
   exit 1
 fi
 
+if [[ "$FORCE" == "1" && -f "$HOST_DIR/Cargo.lock" ]]; then
+  echo "==> Refreshing meritozh/tensa dev branch in Cargo.lock..."
+  cargo update --manifest-path "$HOST_DIR/Cargo.toml" tensa
+fi
+
 echo "==> Building tensamo-tensa-host (links meritozh/tensa dev branch directly as a Rust library)..."
 cargo build --release --manifest-path "$HOST_DIR/Cargo.toml"
 
@@ -82,5 +87,5 @@ trap 'rm -f "$TMP_BIN"' EXIT
 cp "$BIN" "$TMP_BIN"
 chmod +x "$TMP_BIN"
 mv -f "$TMP_BIN" "$OUT_BIN"
-printf '%s\n' "$CURRENT_STAMP" > "$STAMP_FILE"
+printf '%s\n' "$(compute_stamp)" > "$STAMP_FILE"
 echo "==> Installed $OUT_BIN"

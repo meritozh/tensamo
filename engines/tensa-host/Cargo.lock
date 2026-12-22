@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "ace-music-decoder"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "ace-music-metal-runtime",
  "ace-music-rs-core",
@@ -18,8 +18,8 @@ dependencies = [
 
 [[package]]
 name = "ace-music-dit"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "ace-music-metal-runtime",
  "ace-music-rs-core",
@@ -31,8 +31,8 @@ dependencies = [
 
 [[package]]
 name = "ace-music-lm"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "ace-music-metal-runtime",
  "ace-music-rs-core",
@@ -45,8 +45,8 @@ dependencies = [
 
 [[package]]
 name = "ace-music-metal-runtime"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "ace-music-rs-core",
  "half",
@@ -60,8 +60,8 @@ dependencies = [
 
 [[package]]
 name = "ace-music-pipeline"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "ace-music-decoder",
  "ace-music-dit",
@@ -81,8 +81,8 @@ dependencies = [
 
 [[package]]
 name = "ace-music-rs-core"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "arc-swap",
  "config",
@@ -626,7 +626,7 @@ dependencies = [
 [[package]]
 name = "cohere-transcribe"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "cohere-transcribe-core",
  "cohere-transcribe-metal-runtime",
@@ -646,7 +646,7 @@ dependencies = [
 [[package]]
 name = "cohere-transcribe-core"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "rustfft",
  "serde",
@@ -658,7 +658,7 @@ dependencies = [
 [[package]]
 name = "cohere-transcribe-metal-runtime"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "cohere-transcribe-core",
  "half",
@@ -1272,7 +1272,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 [[package]]
 name = "fish-atd"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "fish-audio-encoder",
  "half",
@@ -1289,7 +1289,7 @@ dependencies = [
 [[package]]
 name = "fish-audio-encoder"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "qwen4-rs-backend",
@@ -1307,7 +1307,7 @@ dependencies = [
 [[package]]
 name = "fish-duplex"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "base64 0.22.1",
  "fish-atd",
@@ -1323,7 +1323,7 @@ dependencies = [
 [[package]]
 name = "fish-thinker"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "fish-audio-encoder",
  "half",
@@ -1374,8 +1374,8 @@ dependencies = [
 
 [[package]]
 name = "flux-schnell-core"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "image",
@@ -1511,7 +1511,7 @@ checksum = "616e8f476a586f1b078d9eece21f7a071f27997e709e2b471f5697deea53bda9"
 [[package]]
 name = "gemma4-rs"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "rand 0.9.5",
@@ -2037,7 +2037,7 @@ dependencies = [
 [[package]]
 name = "index-tts-metal-runtime"
 version = "0.7.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "tensa-core",
@@ -2050,7 +2050,7 @@ dependencies = [
 [[package]]
 name = "index-tts-rs-core"
 version = "0.7.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2079,7 +2079,7 @@ dependencies = [
 [[package]]
 name = "index-tts-rs-director"
 version = "0.7.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "config",
  "index-tts-rs-core",
@@ -2377,8 +2377,8 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "ltx-core"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "serde",
  "thiserror",
@@ -2386,8 +2386,8 @@ dependencies = [
 
 [[package]]
 name = "ltx-dit"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "ltx-core",
@@ -2400,8 +2400,8 @@ dependencies = [
 
 [[package]]
 name = "ltx-gemma"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "ltx-core",
@@ -2415,8 +2415,8 @@ dependencies = [
 
 [[package]]
 name = "ltx-metal-runtime"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "ltx-core",
@@ -2431,8 +2431,8 @@ dependencies = [
 
 [[package]]
 name = "ltx-pipeline"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "dirs",
  "futures-util",
@@ -2451,8 +2451,8 @@ dependencies = [
 
 [[package]]
 name = "ltx-vae"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "ltx-core",
@@ -3164,7 +3164,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-backend"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "safetensors",
@@ -3181,7 +3181,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-core"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "config",
  "secrecy",
@@ -3195,7 +3195,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-engine"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "blake3",
  "half",
@@ -3212,7 +3212,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-tokenizer"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "llguidance",
  "minijinja",
@@ -4060,7 +4060,7 @@ dependencies = [
 [[package]]
 name = "strands-decider"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4512,8 +4512,8 @@ dependencies = [
 
 [[package]]
 name = "tensa"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "tensa-core",
  "tensa-metal",
@@ -4522,8 +4522,8 @@ dependencies = [
 
 [[package]]
 name = "tensa-core"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "safetensors",
@@ -4535,8 +4535,8 @@ dependencies = [
 
 [[package]]
 name = "tensa-cuda"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "cudarc",
  "tensa-core",
@@ -4545,8 +4545,8 @@ dependencies = [
 
 [[package]]
 name = "tensa-metal"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "dispatch2",
  "objc2",
@@ -4558,13 +4558,13 @@ dependencies = [
 
 [[package]]
 name = "tensa-metal-build"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 
 [[package]]
 name = "tensa-ops"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "tensa-core",
  "tensa-metal",
@@ -4573,8 +4573,8 @@ dependencies = [
 
 [[package]]
 name = "tensa-runtime"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "rusqlite",
  "serde",
@@ -4588,8 +4588,8 @@ dependencies = [
 
 [[package]]
 name = "tensa-server"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "ace-music-metal-runtime",
  "ace-music-pipeline",
@@ -5203,8 +5203,8 @@ checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 
 [[package]]
 name = "unlimited-svg"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "futures-util",
  "half",
@@ -5224,8 +5224,8 @@ dependencies = [
 
 [[package]]
 name = "unlimited-svg-core"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "image",
  "roxmltree",
@@ -5236,7 +5236,7 @@ dependencies = [
 [[package]]
 name = "unlimited-svg-metal-runtime"
 version = "0.1.1"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "tensa-core",
@@ -5363,8 +5363,8 @@ dependencies = [
 
 [[package]]
 name = "voxcpm-au-timepitch"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "objc2-audio-toolbox",
  "objc2-core-audio-types",
@@ -5374,7 +5374,7 @@ dependencies = [
 [[package]]
 name = "voxcpm-metal-runtime"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "tensa-core",
@@ -5387,7 +5387,7 @@ dependencies = [
 [[package]]
 name = "voxcpm-rs-core"
 version = "0.3.1"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "dirs",
  "getrandom 0.4.4",
@@ -5410,8 +5410,8 @@ dependencies = [
 
 [[package]]
 name = "wan-core"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "safetensors",
@@ -5427,8 +5427,8 @@ dependencies = [
 
 [[package]]
 name = "wan-dit"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "tensa-core",
@@ -5438,8 +5438,8 @@ dependencies = [
 
 [[package]]
 name = "wan-pipeline"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "tensa-core",
@@ -5452,8 +5452,8 @@ dependencies = [
 
 [[package]]
 name = "wan-umt5"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "safetensors",
@@ -5465,8 +5465,8 @@ dependencies = [
 
 [[package]]
 name = "wan-vae"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#bf7d707aa35e3f885712aa23efcd46b85e572d42"
+version = "0.6.2"
+source = "git+https://github.com/meritozh/tensa?branch=dev#1f91f5dc00ba3c1f8a012457e5c0ce2a157b5bf3"
 dependencies = [
  "half",
  "tensa-core",
