@@ -5,9 +5,9 @@ import {
   Badge,
   Button,
   Card,
+  Combobox,
   Icon,
   IconButton,
-  Input,
   MOTION,
   SPRING,
   SegmentedBar,
@@ -15,6 +15,7 @@ import {
   Select,
   SpeedChart,
   type BadgeTone,
+  type ComboboxOption,
   type SelectOption,
 } from "../ui";
 import {
@@ -48,6 +49,7 @@ import {
   sendTestPrompt,
   setScreen,
   setWorkloadGoal,
+  showNotice,
   shutdownForQuit,
   startServer,
   stopServer,
@@ -57,7 +59,7 @@ import {
   useCustomModel,
   workloadGoal,
 } from "../store/appStore";
-import type { EngineId } from "../engines/catalog";
+import { normalizeCustomModelId, type EngineId } from "../engines/catalog";
 import type { WorkloadGoal } from "../engines/advisor";
 import { formatBytes, formatDuration, formatTtl, resolvedLocale, t, toggleLocale } from "../i18n";
 
@@ -71,13 +73,84 @@ export function MainPanel() {
   const bench = () => benchmarkState();
   const measured = () => currentModelBenchmarks();
   const mp = () => magpieStatus();
-  const customModelDraft = signal("");
+  const modelDraft = signal<string | null>(null);
+  const isFilteringModels = signal(false);
 
-  const submitCustomModel = (raw?: string) => {
-    const value = raw ?? customModelDraft();
-    if (useCustomModel(value, true)) {
-      customModelDraft.set("");
+  const displayedModelQuery = () => modelDraft() ?? selectedModel().id;
+
+  const handleModelSelect = (val: string) => {
+    isFilteringModels.set(false);
+    modelDraft.set(null);
+    if (models().some((md) => md.id === val)) {
+      if (val !== selectedModel().id) selectModel(val);
+    } else {
+      useCustomModel(val, false);
     }
+  };
+
+  const handleModelOpenChange = (open: boolean, reason: string) => {
+    if (open) {
+      if (reason === "triggerPress") {
+        isFilteringModels.set(false);
+      }
+      return;
+    }
+    isFilteringModels.set(false);
+    if (reason === "cancel" || reason === "select") {
+      modelDraft.set(null);
+      return;
+    }
+    if (reason === "pressOutside") {
+      const raw = modelDraft();
+      if (raw !== null) {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+          modelDraft.set(null);
+        } else {
+          const normalized = normalizeCustomModelId(trimmed);
+          if (normalized) {
+            if (models().some((md) => md.id === normalized)) {
+              if (normalized !== selectedModel().id) selectModel(normalized);
+            } else {
+              useCustomModel(normalized, false);
+            }
+            modelDraft.set(null);
+          }
+        }
+      }
+    }
+  };
+
+  const handleStartAction = () => {
+    const raw = modelDraft();
+    if (raw !== null) {
+      const trimmed = raw.trim();
+      if (trimmed && trimmed !== selectedModel().id) {
+        const normalized = normalizeCustomModelId(trimmed);
+        if (!normalized) {
+          showNotice(t("noticeInvalidModelId"));
+          return;
+        }
+        if (models().some((md) => md.id === normalized)) {
+          if (normalized !== selectedModel().id) selectModel(normalized);
+        } else if (!useCustomModel(normalized, false)) {
+          return;
+        }
+      }
+      modelDraft.set(null);
+      isFilteringModels.set(false);
+    }
+    startServer();
+  };
+
+  const isTargetModelLocal = () => {
+    const raw = modelDraft();
+    if (raw === null) return selectedModel().isLocal;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === selectedModel().id) return selectedModel().isLocal;
+    const normalized = normalizeCustomModelId(trimmed);
+    if (!normalized) return selectedModel().isLocal;
+    return models().find((md) => md.id === normalized)?.isLocal ?? false;
   };
 
   const phaseMeta = (): { label: string; tone: BadgeTone } => {
@@ -139,12 +212,43 @@ export function MainPanel() {
     { value: "tensa", label: `${t("tensaName")} · ${t("tensaSub")}` },
   ];
 
-  const modelOptions = (): SelectOption[] =>
-    models().map((md) => ({
-      value: md.id,
-      label: `${md.name} · ${md.variant}`,
-      group: md.isLocal ? t("localTag") : md.isCustom ? t("customTag") : t("catalogTag"),
-    }));
+  const modelOptions = (): ComboboxOption[] => {
+    const all = models();
+    const raw = isFilteringModels() ? (modelDraft() ?? "").trim() : "";
+    const normalized = raw ? normalizeCustomModelId(raw) : null;
+    const needle = raw.toLowerCase();
+
+    const filtered = !raw
+      ? all
+      : all.filter((md) => {
+          const hay =
+            `${md.id} ${md.name} ${md.owner} ${md.variant} ${md.architecture}`.toLowerCase();
+          return (
+            hay.includes(needle) ||
+            (normalized !== null && md.id.toLowerCase().includes(normalized.toLowerCase()))
+          );
+        });
+
+    const opts: ComboboxOption[] = [];
+    if (normalized && !all.some((md) => md.id === normalized)) {
+      opts.push({
+        value: normalized,
+        label: normalized,
+        subtitle: t("customUseOption"),
+        group: t("customTag"),
+      });
+    }
+
+    for (const md of filtered) {
+      opts.push({
+        value: md.id,
+        label: `${md.name} · ${md.variant}`,
+        subtitle: md.id,
+        group: md.isLocal ? t("localTag") : md.isCustom ? t("customTag") : t("catalogTag"),
+      });
+    }
+    return opts;
+  };
 
   const contextChipText = () => {
     const ctx = activeTuning().maxContext;
@@ -208,9 +312,9 @@ export function MainPanel() {
       return { label: t("phaseStopping"), variant: "secondary" as const, onPress: () => {} };
     }
     return {
-      label: selectedModel().isLocal ? t("btnStart") : t("btnDownloadStart"),
+      label: isTargetModelLocal() ? t("btnStart") : t("btnDownloadStart"),
       variant: "primary" as const,
-      onPress: () => startServer(),
+      onPress: () => handleStartAction(),
     };
   };
 
@@ -323,35 +427,23 @@ export function MainPanel() {
           </View>
 
           <View class="gap-1.5">
-            <Select
+            <Combobox
               testID="model-select"
+              inputTestID="model-input"
               accessibilityLabel={t("secModel")}
               value={selectedModel().id}
+              query={displayedModelQuery()}
               options={modelOptions()}
-              onChange={(v) => selectModel(v)}
+              placeholder={t("customModelPlaceholder")}
+              emptyText={t("modelSearchEmpty")}
+              monospace
+              onQueryChange={(q) => {
+                modelDraft.set(q);
+                isFilteringModels.set(true);
+              }}
+              onSelect={handleModelSelect}
+              onOpenChange={handleModelOpenChange}
             />
-            <View class="flex-row items-center gap-1.5">
-              <View class="min-w-0 flex-1">
-                <Input
-                  testID="custom-model-input"
-                  value={customModelDraft()}
-                  placeholder={t("customModelPlaceholder")}
-                  monospace
-                  accessibilityLabel={t("customModelPlaceholder")}
-                  onChange={(v) => customModelDraft.set(v)}
-                  onSubmit={(text) => submitCustomModel(text)}
-                />
-              </View>
-              <View class="shrink-0">
-                <Button
-                  testID="custom-model-submit"
-                  label={t("btnUseModel")}
-                  variant="secondary"
-                  size="sm"
-                  onPress={() => submitCustomModel()}
-                />
-              </View>
-            </View>
             <View class="flex-row items-center justify-between gap-2 px-0.5">
               <Text class="min-w-0 flex-1 truncate text-[10.5px] text-muted-foreground">
                 {`${selectedModel().owner} · ${selectedModel().paramsLabel}`}

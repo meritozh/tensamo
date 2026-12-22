@@ -4,6 +4,7 @@ export { Card } from "./Card";
 export { Badge, type BadgeTone } from "./Badge";
 export { Switch } from "./Switch";
 export { Select, type SelectOption } from "./Select";
+export { Combobox, type ComboboxOption } from "./Combobox";
 export { SegmentedControl, type SegmentedOption } from "./SegmentedControl";
 export { SegmentedBar, type BarTone } from "./SegmentedBar";
 export { SpeedChart, type SpeedPoint } from "./SpeedChart";

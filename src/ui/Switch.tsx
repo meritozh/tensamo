@@ -21,7 +21,7 @@ export function Switch(props: SwitchProps) {
       accessibilityLabel={props.label ?? "Toggle"}
       onChange={({ checked }) => props.onChange(checked)}
       class="w-full flex-row-reverse items-center justify-between gap-3"
-      trackClass="h-5 w-9 shrink-0 justify-center rounded-full bg-input p-0.5 transition-colors duration-200 hover:bg-input/80 checked:bg-primary checked:hover:opacity-90 disabled:opacity-45 motion-reduce:transition-none"
+      trackClass="h-5 w-9 shrink-0 justify-center rounded-full bg-input p-0.5 transition-colors duration-200 checked:bg-primary disabled:opacity-45 motion-reduce:transition-none"
       trackStyle={{ transitionTimingFunction: EASE.out }}
       thumbClass="size-4 rounded-full bg-white shadow-sm transition duration-200 origin-left active:scale-x-125 checked:translate-x-4 checked:bg-primary-foreground checked:origin-right motion-reduce:transition-none"
       thumbStyle={{ transitionTimingFunction: SPRING.switchThumb }}

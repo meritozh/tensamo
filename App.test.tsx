@@ -71,8 +71,10 @@ test("renders main panel with hardware summary, Magpie card, and toggles Chinese
   expect(app.shows("id:agent-codex")).toBe(false);
   expect(app.shows("id:agent-opencode")).toBe(false);
   expect(app.shows("id:agent-pi")).toBe(false);
-  expect(app.shows("id:custom-model-input")).toBe(true);
-  expect(app.shows("id:custom-model-submit")).toBe(true);
+  expect(app.shows("id:model-select")).toBe(true);
+  expect(app.shows("id:model-input")).toBe(true);
+  expect(app.shows("id:custom-model-submit")).toBe(false);
+  expect(app.shows("text:启用")).toBe(false);
   expect(app.shows("text:性能推荐与调优")).toBe(true);
   expect(app.shows("text:启动")).toBe(true);
 
@@ -240,13 +242,23 @@ test("validates custom owner/repo model input and normalizes HF/ModelScope URLs"
     storage: TEST_STORAGE,
   });
 
-  await app.waitFor("id:custom-model-input");
-  await app.type("id:custom-model-input", "invalid-single-segment");
-  await app.press("id:custom-model-submit");
+  await app.waitFor("id:model-input");
+  await app.type("id:model-input", "invalid-single-segment");
+  await app.press("id:main-action-btn");
   await app.waitFor("id:floating-toast");
   expect(app.shows("text:请输入有效的 owner/repo 名称，或 Hugging Face / ModelScope 链接")).toBe(
     true,
   );
+
+  // Typing a valid ModelScope URL surfaces the custom option and switches the single button to Download & Start
+  await app.type("id:model-input", "https://www.modelscope.cn/models/Qwen/Qwen3-8B-MLX-4bit");
+  await app.waitFor("text:使用自定义模型 · 支持 HF / ModelScope");
+  expect(app.shows("text:下载并启动")).toBe(true);
+
+  // Opening via trigger shows both local and built-in recommended models
+  await app.press("id:model-select-trigger");
+  await app.waitFor("text:内置推荐");
+  expect(app.shows("text:本机已有")).toBe(true);
 });
 
 test("uses compact 3-bit PLE by default on 48GB Macs and accurately estimates Tensa memory", async () => {

@@ -606,17 +606,20 @@ export function selectModel(modelId: string) {
   }
 }
 
-export function useCustomModel(rawInput: string, startImmediately = true): boolean {
+export function useCustomModel(rawInput: string, startImmediately = false): boolean {
   const id = normalizeCustomModelId(rawInput);
   if (!id) {
     showNotice(t("noticeInvalidModelId"));
     return false;
   }
 
-  const cur = customModelIdsSig();
-  const nextCustom = cur.includes(id) ? cur : [id, ...cur];
-  customModelIdsSig.set(nextCustom);
-  modelsSig.set(mergeLocalAndCatalog(cachedLocalModels, nextCustom));
+  const existing = modelsSig().find((m) => m.id === id);
+  if (!existing) {
+    const cur = customModelIdsSig();
+    const nextCustom = cur.includes(id) ? cur : [id, ...cur];
+    customModelIdsSig.set(nextCustom);
+    modelsSig.set(mergeLocalAndCatalog(cachedLocalModels, nextCustom));
+  }
   selectedModelIdSig.set(id);
 
   const m = selectedModel();
@@ -631,18 +634,22 @@ export function useCustomModel(rawInput: string, startImmediately = true): boole
   }
   persistSettings();
 
-  const src = downloadSourceSig();
-  const sourceLabel =
-    src === "huggingface"
-      ? t("sourceHuggingFace")
-      : src === "custom"
-        ? customMirrorUrlSig().trim() || t("sourceCustom")
-        : t("sourceModelScope");
-  showNotice(t("noticeUseCustomModel", { id, source: sourceLabel }));
+  if (!existing) {
+    const src = downloadSourceSig();
+    const sourceLabel =
+      src === "huggingface"
+        ? t("sourceHuggingFace")
+        : src === "custom"
+          ? customMirrorUrlSig().trim() || t("sourceCustom")
+          : t("sourceModelScope");
+    showNotice(t("noticeUseCustomModel", { id, source: sourceLabel }));
+  }
 
   if (startImmediately) {
     if (isServerRunning()) void restartServer();
     else startServer();
+  } else if (isServerRunning()) {
+    void restartServer();
   }
   return true;
 }
