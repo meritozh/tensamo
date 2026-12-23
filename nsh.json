@@ -1,15 +1,16 @@
 {
-  "name": "Tensamo",
-  "id": "dev.tensamo.app",
-  "version": "0.1.0",
+  "appearance": "system",
+  "application": {
+    "quitMode": "explicit"
+  },
   "build": 1,
-  "nsh": ">=0.10, <0.11",
-  "updater": {
-    "github": "meritozh/tensamo"
+  "dependencies": {
+    "tensamo-native": {
+      "path": "ext/tensamo-native"
+    }
   },
   "icon": "apple/build/app-icon.png",
-  "appearance": "system",
-  "theme": "src/ui/theme.json",
+  "id": "dev.tensamo.app",
   "macos": {
     "activationPolicy": "accessory",
     "infoPlist": {
@@ -17,31 +18,30 @@
       "NSHumanReadableCopyright": "Copyright © 2026 Tensamo"
     }
   },
-  "application": {
-    "quitMode": "explicit"
+  "name": "Tensamo",
+  "nsh": ">=0.10, <0.11",
+  "theme": "src/ui/theme.json",
+  "updater": {
+    "github": "meritozh/tensamo"
   },
+  "version": "0.1.1",
   "window": {
-    "title": "Tensamo",
-    "frame": "none",
-    "transparent": true,
-    "defaultSize": {
-      "width": 396,
-      "height": 680
-    },
-    "resizable": false,
-    "movable": false,
-    "minimizable": false,
-    "maximizable": false,
     "closable": false,
     "closeOnPress": false,
+    "defaultSize": {
+      "height": 680,
+      "width": 396
+    },
+    "frame": "none",
     "level": "floating",
+    "maximizable": false,
+    "minimizable": false,
+    "movable": false,
+    "resizable": false,
+    "shadow": true,
     "taskbar": false,
-    "workspaces": "all",
-    "shadow": true
-  },
-  "dependencies": {
-    "tensamo-native": {
-      "path": "ext/tensamo-native"
-    }
+    "title": "Tensamo",
+    "transparent": true,
+    "workspaces": "all"
   }
 }
