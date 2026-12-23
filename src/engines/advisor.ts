@@ -16,23 +16,11 @@ export interface TuningConfig {
   tensaMtpDepth: 1 | 2 | 3;
   tensaDenseBits: "native" | "6" | "4";
   tensaPleResident: boolean;
-
-  // Splash knobs
-  splashKvFormat: "int8" | "nvfp4" | "bf16";
-  splashStateFormat: "bf16" | "fp32";
-  splashWeights: "original" | "auto";
-  splashPleMemory: "auto" | "off";
-  splashPleFileCache: "auto" | "on" | "off";
-  splashExpertMemory: "auto" | "off";
-  splashDisableAne: boolean;
-  splashPersistentCache: boolean;
-  splashGpuShare: number;
 }
 
 export interface MemoryEstimate {
   weightsBytes: number;
   visionBytes: number;
-  draftBytes: number;
   kvBytes: number;
   reserveBytes: number;
   totalBytes: number;
@@ -56,7 +44,6 @@ export interface PerformanceEstimate {
 export interface RecommendationReport {
   winner: EngineId;
   tensa: PerformanceEstimate;
-  splash: PerformanceEstimate;
   active: PerformanceEstimate;
 }
 
@@ -77,7 +64,6 @@ export interface BenchmarkMeasurement {
 
 export function defaultTuningForHardware(
   hw: HardwareProfile,
-  engine: EngineId,
   model: ModelDescriptor,
   goal: WorkloadGoal,
 ): TuningConfig {
@@ -121,30 +107,12 @@ export function defaultTuningForHardware(
     : goal === "solo" || !generousRam
       ? "4"
       : "native";
-  // Qwen4 PLE table is ~10-11 GB; keep resident only on >=64 GB Macs (matching Tensa Balanced/Fast/Compact defaults).
   const tensaPleResident =
     !isNonChat && model.hasPle && ramGb >= 64 && goal === "solo" && model.sizeBytes <= 40e9;
 
-  // Splash optimal flags for Apple Silicon (Apple9 = M3/M4, Apple10 = M5+)
-  const splashKvFormat: TuningConfig["splashKvFormat"] =
-    isQwen4 && (goal === "context" || goal === "throughput")
-      ? "nvfp4"
-      : "int8";
-  const splashStateFormat: TuningConfig["splashStateFormat"] = "bf16";
-  const splashWeights: TuningConfig["splashWeights"] =
-    model.format === "mlx" || goal === "solo" ? "auto" : "original";
-  const splashPleMemory: TuningConfig["splashPleMemory"] =
-    model.hasPle && ramGb >= 64 && goal === "solo" ? "off" : "auto";
-  const splashPleFileCache: TuningConfig["splashPleFileCache"] =
-    model.hasPle && ramGb >= 46 ? "on" : "auto";
-
   return {
-    maxContext: isNonChat
-      ? model.nativeContext
-      : engine === "splash" && goal === "balanced"
-        ? 0
-        : baseContext,
-    noVision: (isNonChat && !model.hasVision) || goal === "context" || goal === "throughput" ? true : false,
+    maxContext: isNonChat ? model.nativeContext : baseContext,
+    noVision: (isNonChat && !model.hasVision) || goal === "context" || goal === "throughput",
     maxConcurrency,
     memoryBudgetGib: 0,
 
@@ -153,22 +121,11 @@ export function defaultTuningForHardware(
     tensaMtpDepth,
     tensaDenseBits: isGemma4 || isNonChat ? "native" : tensaDenseBits,
     tensaPleResident,
-
-    splashKvFormat,
-    splashStateFormat,
-    splashWeights,
-    splashPleMemory,
-    splashPleFileCache,
-    splashExpertMemory: "auto",
-    splashDisableAne: false,
-    splashPersistentCache: true,
-    splashGpuShare: 100,
   };
 }
 
 export function estimateMemory(
   hw: HardwareProfile,
-  engine: EngineId,
   model: ModelDescriptor,
   tuning: TuningConfig,
 ): MemoryEstimate {
@@ -182,23 +139,15 @@ export function estimateMemory(
       ? Math.min(tuning.maxContext, model.maxContext)
       : Math.min(model.nativeContext, 131_072);
 
-  const gemma = engine === "tensa" && model.architecture.toLowerCase().includes("gemma4");
-  const isNonChat = engine === "tensa" && isNonChatModel(model);
+  const gemma = model.architecture.toLowerCase().includes("gemma4");
+  const isNonChat = isNonChatModel(model);
   let weightsBytes = model.sizeBytes;
-  if (engine === "splash") {
-    if (model.streamedBytes > 0 && tuning.splashPleMemory !== "off") {
-      const streamCache = 625e6;
-      weightsBytes =
-        model.sizeBytes - model.streamedBytes + Math.min(model.streamedBytes, streamCache);
-    }
-  } else if (isNonChat) {
+  if (isNonChat) {
     weightsBytes = model.sizeBytes;
   } else if (gemma) {
     // The MLX shards already include vision. Qwen profile discounts do not apply.
     weightsBytes = Math.max(0, model.sizeBytes - model.visionBytes);
   } else {
-    // Tensa loads the PLE table into unified RAM (StorageModeShared), not SSD streaming.
-    // `--profile compact` requantizes PLE shard-by-shard to 3-bit (~37.5% smaller).
     const pleBytes = model.streamedBytes > 0 ? model.streamedBytes : 0;
     const pleRam = tuning.tensaProfile === "compact" ? pleBytes * 0.625 : pleBytes;
     const baseWeights = Math.max(0, model.sizeBytes - pleBytes);
@@ -212,39 +161,28 @@ export function estimateMemory(
   }
 
   const visionBytes = model.hasVision && !tuning.noVision ? model.visionBytes : 0;
-  const draftBytes = engine === "splash" ? model.draftBytes : 0;
-
-  const kvBytesPerEl =
-    engine === "splash"
-      ? tuning.splashKvFormat === "nvfp4"
-        ? 0.58
-        : tuning.splashKvFormat === "bf16"
-          ? 2.0
-          : 1.016
-      : 1.05; // Tensa INT8 GDN + QSA sparse KV
+  const kvBytesPerEl = 1.05; // Tensa INT8 GDN + QSA sparse KV
 
   const laneFactor = Math.max(1, Math.min(4, tuning.maxConcurrency * 0.5));
   const kvAt = (context: number) =>
     isNonChat
       ? 0
       : gemma
-        ? 2 * (model.kvElementsPerToken * context +
+        ? 2 *
+          (model.kvElementsPerToken * context +
             (model.slidingKvElementsPerToken ?? 0) * Math.min(context, 512))
         : model.kvElementsPerToken * kvBytesPerEl * context * (laneFactor * 0.45);
   const kvBytes = kvAt(effectiveContext);
   const reserveBytes = isNonChat
     ? Math.min(1.0e9, Math.max(320e6, model.sizeBytes * 0.15))
-    : engine === "splash"
-      ? 2.1e9
-      : 1.4e9;
-  const totalBytes = weightsBytes + visionBytes + draftBytes + kvBytes + reserveBytes;
+    : 1.4e9;
+  const totalBytes = weightsBytes + visionBytes + kvBytes + reserveBytes;
   const ratio = budgetBytes > 0 ? totalBytes / budgetBytes : 1;
 
   let status: MemoryEstimate["status"] = "fits";
   if (ratio > 1.0) {
-    // Check if shrinking context to 32K fits
     const shortKv = gemma ? kvAt(32_768) : model.kvElementsPerToken * kvBytesPerEl * 32_768 * 0.45;
-    const shortTotal = weightsBytes + visionBytes + draftBytes + shortKv + reserveBytes;
+    const shortTotal = weightsBytes + visionBytes + shortKv + reserveBytes;
     status = shortTotal <= budgetBytes ? "shorter" : "overflow";
   } else if (ratio >= 0.88) {
     status = "tight";
@@ -253,7 +191,6 @@ export function estimateMemory(
   return {
     weightsBytes,
     visionBytes,
-    draftBytes,
     kvBytes,
     reserveBytes,
     totalBytes,
@@ -266,26 +203,25 @@ export function estimateMemory(
 
 export function estimatePerformance(
   hw: HardwareProfile,
-  engine: EngineId,
   model: ModelDescriptor,
   tuning: TuningConfig,
 ): PerformanceEstimate {
-  const memory = estimateMemory(hw, engine, model, tuning);
+  const engine: EngineId = "tensa";
+  const memory = estimateMemory(hw, model, tuning);
   const bw = Math.max(100, hw.bandwidthGbps);
   const gpuScale = Math.max(0.25, Math.min(2.0, hw.gpuCores / 40));
 
-  // Estimate active weight bytes read per decode step (~0.56 bytes/param for 4-bit)
   const activeGb = Math.max(1.4, model.activeParamsB * 0.56);
   const rawTps = (bw * 0.72) / activeGb;
 
   let decodeMult = 1.0;
   let prefillMult = 1.0;
-  let ttftMs = 175 / Math.sqrt(gpuScale);
+  const ttftMs = 175 / Math.sqrt(gpuScale);
   const pills: string[] = [];
   const zh = resolvedLocale() === "zh-Hans";
   const reasons: string[] = [];
 
-  if (engine === "tensa" && isAsrModel(model)) {
+  if (isAsrModel(model)) {
     pills.push("BF16", "14-Lang ASR", "10ms Align");
     reasons.push(
       zh
@@ -302,7 +238,9 @@ export function estimatePerformance(
       summaryPills: pills,
       reasons,
     };
-  } else if (engine === "tensa" && isNonChatModel(model)) {
+  }
+
+  if (isNonChatModel(model)) {
     const cap = modelCapability(model).toUpperCase();
     pills.push(model.variant, cap, "0 GiB Idle");
     reasons.push(
@@ -320,11 +258,13 @@ export function estimatePerformance(
       summaryPills: pills,
       reasons,
     };
-  } else if (engine === "tensa" && model.architecture.toLowerCase().includes("gemma4")) {
+  }
+
+  if (model.architecture.toLowerCase().includes("gemma4")) {
     pills.push(model.variant, "BF16 KV");
     if (model.hasVision && !tuning.noVision) pills.push(zh ? "视觉" : "Vision");
     prefillMult = gpuScale;
-  } else if (engine === "tensa") {
+  } else {
     const mtpBoost = tuning.tensaMtp
       ? tuning.tensaMtpDepth === 3
         ? 1.66
@@ -370,46 +310,6 @@ export function estimatePerformance(
           : `Lightning MTP K=${tuning.tensaMtpDepth} + INT8 GDN state boosts solo decode by ~${Math.round((mtpBoost - 1) * 100)}%`,
       );
     }
-  } else {
-    const dflashBoost = model.isMoe ? 1.72 : 1.58;
-    const kvBoost =
-      tuning.splashKvFormat === "nvfp4"
-        ? 1.05
-        : tuning.splashKvFormat === "bf16"
-          ? 0.92
-          : 1.0;
-    const stateBoost = tuning.splashStateFormat === "bf16" ? 1.04 : 1.0;
-    const pleBoost = model.hasPle
-      ? tuning.splashPleMemory === "off"
-        ? 1.09
-        : tuning.splashPleFileCache === "on"
-          ? 1.03
-          : 0.97
-      : 1.0;
-    const aneBoost = !model.isMoe && !tuning.splashDisableAne && hw.hasAne ? 1.28 : 1.0;
-
-    decodeMult = 1.08 * dflashBoost * kvBoost * stateBoost * pleBoost;
-    prefillMult = 1.12 * gpuScale * aneBoost;
-    ttftMs = 148 / Math.sqrt(gpuScale);
-
-    pills.push("DFlash2");
-    pills.push(`KV ${tuning.splashKvFormat}`);
-    pills.push(`State ${tuning.splashStateFormat}`);
-    if (!tuning.splashDisableAne && !model.isMoe) pills.push("ANE Split");
-    if (model.hasPle) pills.push(tuning.splashPleMemory === "off" ? "PLE GPU" : "PLE Cache");
-
-    reasons.push(
-      zh
-        ? `内嵌 Splash 运行时 (Apple${hw.appleGpuFamily} ${hw.gpuCores} 核)，常驻 DFlash2 投机解码`
-        : `Bundled Splash runtime (Apple${hw.appleGpuFamily}, ${hw.gpuCores} GPU cores) with DFlash2 speculative decode`,
-    );
-    if (!hw.hasInt8Activations) {
-      reasons.push(
-        zh
-          ? `M4 为 Apple9 架构：保持 BF16 激活 + ${tuning.splashKvFormat.toUpperCase()} KV + ${tuning.splashStateFormat.toUpperCase()} 状态最优`
-          : `M4 (Apple9): BF16 activations + ${tuning.splashKvFormat.toUpperCase()} KV + ${tuning.splashStateFormat.toUpperCase()} state is optimal`,
-      );
-    }
   }
 
   const decodeTps = Math.round(Math.max(18, Math.min(285, rawTps * decodeMult)) * 10) / 10;
@@ -431,42 +331,17 @@ export function estimatePerformance(
 
 export function recommendForHardware(
   hw: HardwareProfile,
-  activeEngine: EngineId,
   model: ModelDescriptor,
   goal: WorkloadGoal,
   currentTuning: TuningConfig,
 ): RecommendationReport {
-  const tensaRecTuning = defaultTuningForHardware(hw, "tensa", model, goal);
-  const splashRecTuning = defaultTuningForHardware(hw, "splash", model, goal);
-
-  const tensaEst = estimatePerformance(hw, "tensa", model, tensaRecTuning);
-  const splashEst = estimatePerformance(hw, "splash", model, splashRecTuning);
-  const activeEst = estimatePerformance(hw, activeEngine, model, currentTuning);
-
-  // Pick winner respecting native compatibility first, then performance score for the selected goal.
-  const tensaNative = model.supportedEngines.includes("tensa");
-  const splashNative = model.supportedEngines.includes("splash");
-
-  let winner: EngineId;
-  if (tensaNative && !splashNative) {
-    winner = "tensa";
-  } else if (splashNative && !tensaNative) {
-    winner = "splash";
-  } else {
-    const score = (e: PerformanceEstimate) => {
-      const fitPenalty = e.memory.status === "overflow" ? 0.4 : e.memory.status === "tight" ? 0.92 : 1;
-      if (goal === "solo") return e.decodeTps * fitPenalty;
-      if (goal === "context") return (e.decodeTps * 0.5 + (e.memory.effectiveContext / 1024) * 0.4) * fitPenalty;
-      if (goal === "throughput") return (e.decodeTps * 0.65 + e.prefillTps * 0.08) * fitPenalty;
-      return (e.decodeTps * 0.75 + e.prefillTps * 0.05 - e.ttftMs * 0.08) * fitPenalty;
-    };
-    winner = score(tensaEst) >= score(splashEst) ? "tensa" : "splash";
-  }
+  const tensaRecTuning = defaultTuningForHardware(hw, model, goal);
+  const tensaEst = estimatePerformance(hw, model, tensaRecTuning);
+  const activeEst = estimatePerformance(hw, model, currentTuning);
 
   return {
-    winner,
+    winner: "tensa",
     tensa: tensaEst,
-    splash: splashEst,
     active: activeEst,
   };
 }
@@ -479,17 +354,16 @@ export interface TuneCandidate {
 
 export function buildAutoTuneCandidates(
   hw: HardwareProfile,
-  engine: EngineId,
   model: ModelDescriptor,
   base: TuningConfig,
 ): TuneCandidate[] {
   const zh = resolvedLocale() === "zh-Hans";
   const ramGb = hw.totalMemoryBytes / 1e9;
 
-  if (engine === "tensa") {
-    if (isNonChatModel(model)) {
-      const cap = modelCapability(model);
-      return [{
+  if (isNonChatModel(model)) {
+    const cap = modelCapability(model);
+    return [
+      {
         id: `tensa-${cap}-native`,
         label: isAsrModel(model) ? "BF16 · 14-Lang ASR" : model.variant,
         tuning: {
@@ -501,33 +375,105 @@ export function buildAutoTuneCandidates(
           noVision: !model.hasVision,
           maxConcurrency: 1,
         },
-      }];
-    }
-    if (model.architecture.toLowerCase().includes("gemma4")) {
-      // The Gemma loader uses the checkpoint's native quantization and has no MTP head.
-      return [{
+      },
+    ];
+  }
+  if (model.architecture.toLowerCase().includes("gemma4")) {
+    return [
+      {
         id: "gemma4-native",
         label: model.variant,
-        tuning: { ...base, tensaProfile: "native", tensaMtp: false, tensaDenseBits: "native", maxConcurrency: 1 },
-      }];
-    }
-    if (model.hasPle && ramGb < 64) {
-      return [
-        {
-          id: "tensa-compact-k3",
-          label: zh ? "紧凑极速 · MTP K=3 + 3b PLE" : "Compact Fast · MTP K=3 + 3b PLE",
+        tuning: {
+          ...base,
+          tensaProfile: "native",
+          tensaMtp: false,
+          tensaDenseBits: "native",
+          maxConcurrency: 1,
+        },
+      },
+    ];
+  }
+  if (model.hasPle && ramGb < 64) {
+    return [
+      {
+        id: "tensa-compact-k3",
+        label: zh ? "紧凑极速 · MTP K=3 + 3b PLE" : "Compact Fast · MTP K=3 + 3b PLE",
+        tuning: {
+          ...base,
+          tensaProfile: "compact",
+          tensaMtp: true,
+          tensaMtpDepth: 3,
+          tensaDenseBits: "4",
+          tensaPleResident: false,
+        },
+      },
+      {
+        id: "tensa-compact-k2",
+        label: zh ? "紧凑均衡 · MTP K=2 + 3b PLE" : "Compact Balanced · MTP K=2 + 3b PLE",
+        tuning: {
+          ...base,
+          tensaProfile: "compact",
+          tensaMtp: true,
+          tensaMtpDepth: 2,
+          tensaDenseBits: "4",
+          tensaPleResident: false,
+        },
+      },
+      {
+        id: "tensa-compact-nomtp",
+        label: zh ? "紧凑省内存 · 关闭 MTP + 3b PLE" : "Compact Low-Mem · MTP Off + 3b PLE",
+        tuning: {
+          ...base,
+          tensaProfile: "compact",
+          tensaMtp: false,
+          tensaMtpDepth: 1,
+          tensaDenseBits: "4",
+          tensaPleResident: false,
+        },
+      },
+    ];
+  }
+  return [
+    {
+      id: "tensa-fast-k3-4b",
+      label: zh ? "极速 · MTP K=3 + 4b 稠密" : "Fast · MTP K=3 + 4b Dense",
+      tuning: {
+        ...base,
+        tensaProfile: "fast",
+        tensaMtp: true,
+        tensaMtpDepth: 3,
+        tensaDenseBits: "4",
+        tensaPleResident: false,
+      },
+    },
+    {
+      id: "tensa-bal-k2-native",
+      label: zh ? "均衡 · MTP K=2 + 无损 8b" : "Balanced · MTP K=2 + Native 8b",
+      tuning: {
+        ...base,
+        tensaProfile: "balanced",
+        tensaMtp: true,
+        tensaMtpDepth: 2,
+        tensaDenseBits: "native",
+        tensaPleResident: false,
+      },
+    },
+    ramGb >= 64
+      ? {
+          id: "tensa-ple-k3",
+          label: zh ? "常驻 PLE · MTP K=3 + 4b" : "PLE Resident · MTP K=3 + 4b",
           tuning: {
             ...base,
-            tensaProfile: "compact",
+            tensaProfile: "fast",
             tensaMtp: true,
             tensaMtpDepth: 3,
             tensaDenseBits: "4",
-            tensaPleResident: false,
+            tensaPleResident: true,
           },
-        },
-        {
+        }
+      : {
           id: "tensa-compact-k2",
-          label: zh ? "紧凑均衡 · MTP K=2 + 3b PLE" : "Compact Balanced · MTP K=2 + 3b PLE",
+          label: zh ? "紧凑省内存 · MTP K=2 + 4b" : "Compact · MTP K=2 + 4b",
           tuning: {
             ...base,
             tensaProfile: "compact",
@@ -537,124 +483,7 @@ export function buildAutoTuneCandidates(
             tensaPleResident: false,
           },
         },
-        {
-          id: "tensa-compact-nomtp",
-          label: zh ? "紧凑省内存 · 关闭 MTP + 3b PLE" : "Compact Low-Mem · MTP Off + 3b PLE",
-          tuning: {
-            ...base,
-            tensaProfile: "compact",
-            tensaMtp: false,
-            tensaMtpDepth: 1,
-            tensaDenseBits: "4",
-            tensaPleResident: false,
-          },
-        },
-      ];
-    }
-    const list: TuneCandidate[] = [
-      {
-        id: "tensa-fast-k3-4b",
-        label: zh ? "极速 · MTP K=3 + 4b 稠密" : "Fast · MTP K=3 + 4b Dense",
-        tuning: {
-          ...base,
-          tensaProfile: "fast",
-          tensaMtp: true,
-          tensaMtpDepth: 3,
-          tensaDenseBits: "4",
-          tensaPleResident: false,
-        },
-      },
-      {
-        id: "tensa-bal-k2-native",
-        label: zh ? "均衡 · MTP K=2 + 无损 8b" : "Balanced · MTP K=2 + Native 8b",
-        tuning: {
-          ...base,
-          tensaProfile: "balanced",
-          tensaMtp: true,
-          tensaMtpDepth: 2,
-          tensaDenseBits: "native",
-          tensaPleResident: false,
-        },
-      },
-      ramGb >= 64
-        ? {
-            id: "tensa-ple-k3",
-            label: zh ? "常驻 PLE · MTP K=3 + 4b" : "PLE Resident · MTP K=3 + 4b",
-            tuning: {
-              ...base,
-              tensaProfile: "fast",
-              tensaMtp: true,
-              tensaMtpDepth: 3,
-              tensaDenseBits: "4",
-              tensaPleResident: true,
-            },
-          }
-        : {
-            id: "tensa-compact-k2",
-            label: zh ? "紧凑省内存 · MTP K=2 + 4b" : "Compact · MTP K=2 + 4b",
-            tuning: {
-              ...base,
-              tensaProfile: "compact",
-              tensaMtp: true,
-              tensaMtpDepth: 2,
-              tensaDenseBits: "4",
-              tensaPleResident: false,
-            },
-          },
-    ];
-    return list;
-  }
-
-  // Splash candidates
-  const isQwen4 = model.architecture.toLowerCase().includes("qwen4");
-  const list: TuneCandidate[] = [
-    {
-      id: "splash-speed-int8",
-      label: zh ? "极速 · KV int8 + BF16 状态" : "Speed · KV int8 + BF16 State",
-      tuning: {
-        ...base,
-        splashKvFormat: "int8",
-        splashStateFormat: "bf16",
-        splashWeights: "auto",
-        splashPleMemory: "auto",
-        splashPleFileCache: ramGb >= 46 ? "on" : "auto",
-        splashDisableAne: false,
-      },
-    },
-    {
-      id: "splash-nvfp4-ctx",
-      label: isQwen4
-        ? zh
-          ? "高密度 · KV NVFP4 + 文件缓存"
-          : "Compact · KV NVFP4 + File Cache"
-        : zh
-          ? "纯 GPU · KV int8 + 关闭 ANE"
-          : "GPU Only · KV int8 + ANE Off",
-      tuning: {
-        ...base,
-        splashKvFormat: isQwen4 ? "nvfp4" : "int8",
-        splashStateFormat: "bf16",
-        splashWeights: "auto",
-        splashPleMemory: "auto",
-        splashPleFileCache: "on",
-        splashDisableAne: !isQwen4,
-      },
-    },
-    {
-      id: "splash-precision",
-      label: zh ? "高质量 · 原始权重 + FP32 状态" : "Quality · Original Weights + FP32",
-      tuning: {
-        ...base,
-        splashKvFormat: "int8",
-        splashStateFormat: "fp32",
-        splashWeights: "original",
-        splashPleMemory: "auto",
-        splashPleFileCache: "auto",
-        splashDisableAne: false,
-      },
-    },
   ];
-  return list;
 }
 
 export function scoreMeasurement(
@@ -674,7 +503,7 @@ export interface HttpBenchmarkResult {
   aggregateTps: number;
 }
 
-/** Runs real OpenAI streaming `/v1/chat/completions` probes against the live local server. */
+/** Runs real OpenAI `/v1/chat/completions` probes against the live local Tensa daemon. */
 export async function runHttpBenchmark(
   baseUrl: string,
   apiKey: string | null,
@@ -692,9 +521,8 @@ export async function runHttpBenchmark(
     48,
   );
 
-  // Concurrent batch probe for aggregate throughput
   const batchPrompt =
-    "Summarize the trade-offs between INT8 and NVFP4 KV caches for long-context Apple Silicon inference.";
+    "Summarize the trade-offs between INT8 and BF16 KV caches for long-context Apple Silicon inference.";
   const batchStart = Date.now();
   const lanes = Math.max(1, Math.min(4, concurrency));
   const batchResults = await Promise.all(
@@ -763,10 +591,10 @@ async function runSingleCompletion(
   const decodeTps =
     data.timings?.predicted_per_second ??
     data.x_tensa_generation_tps ??
-    (outTokens / (elapsedMs / 1000));
+    outTokens / (elapsedMs / 1000);
   const prefillTps =
     data.timings?.prompt_per_second ??
-    ((data.usage?.prompt_tokens ?? 32) / Math.max(0.02, elapsedMs / 4000));
+    (data.usage?.prompt_tokens ?? 32) / Math.max(0.02, elapsedMs / 4000);
   const ttftMs =
     data.timings?.ttft_ms ??
     data.timings?.prompt_ms ??

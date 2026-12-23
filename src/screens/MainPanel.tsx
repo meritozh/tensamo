@@ -12,17 +12,15 @@ import {
   SPRING,
   SegmentedBar,
   SegmentedControl,
-  Select,
   SpeedChart,
   type BadgeTone,
   type ComboboxOption,
-  type SelectOption,
 } from "../ui";
 import {
-  activeEngine,
   activeTuning,
   applyBestMeasuredConfig,
   applyRecommendedConfig,
+  availableLocalModelCount,
   benchmarkState,
   copyMagpieModelSlug,
   currentModelBenchmarks,
@@ -35,6 +33,7 @@ import {
   liveHardware,
   liveMetrics,
   loadWeights,
+  loadedRuntimeModels,
   magpieBusy,
   magpieModelSlug,
   magpieStatus,
@@ -43,9 +42,9 @@ import {
   recommendation,
   runAutoTuneSweep,
   runMeasureBenchmark,
-  selectEngine,
   selectModel,
   selectedModel,
+  selectedModelRuntimeState,
   sendTestPrompt,
   setScreen,
   setWorkloadGoal,
@@ -55,13 +54,19 @@ import {
   stopServer,
   supervisor,
   syncMagpieNow,
+  unloadModel,
   unloadWeights,
   useCustomModel,
   workloadGoal,
 } from "../store/appStore";
-import { normalizeCustomModelId, type EngineId } from "../engines/catalog";
+import { normalizeCustomModelId } from "../engines/catalog";
 import type { WorkloadGoal } from "../engines/advisor";
 import { formatBytes, formatDuration, formatTtl, resolvedLocale, t, toggleLocale } from "../i18n";
+
+function shortModelLabel(id: string): string {
+  const slash = id.lastIndexOf("/");
+  return slash >= 0 ? id.slice(slash + 1) : id;
+}
 
 export function MainPanel() {
   const hw = () => hardware();
@@ -73,6 +78,8 @@ export function MainPanel() {
   const bench = () => benchmarkState();
   const measured = () => currentModelBenchmarks();
   const mp = () => magpieStatus();
+  const loadedList = () => loadedRuntimeModels();
+  const localCount = () => availableLocalModelCount();
   const modelDraft = signal<string | null>(null);
   const isFilteringModels = signal(false);
 
@@ -194,7 +201,7 @@ export function MainPanel() {
     if (!mp().running) return t("magpieSubNotRunning");
     const url = mp().gatewayUrl || "http://127.0.0.1:3425";
     if (isServerRunning() && sup().magpieSynced) {
-      return t("magpieSubRunning", { url });
+      return t("magpieSubRunning", { url, n: localCount() });
     }
     return t("magpieSubStopped", { url });
   };
@@ -204,13 +211,8 @@ export function MainPanel() {
     if (p === "stopped" || p === "error") return t("subNotRunning");
     if (p === "loading") return sup().loadStage || t("subStarting");
     const elapsed = Math.max(0, nowTick() - sup().startedAtMs);
-    return t("subRunningFor", { d: formatDuration(elapsed) });
+    return t("subRunningFor", { d: formatDuration(elapsed), n: localCount() });
   };
-
-  const engineOptions = (): SelectOption[] => [
-    { value: "splash", label: `${t("splashName")} · ${t("splashSub")}` },
-    { value: "tensa", label: `${t("tensaName")} · ${t("tensaSub")}` },
-  ];
 
   const modelOptions = (): ComboboxOption[] => {
     const all = models();
@@ -306,6 +308,13 @@ export function MainPanel() {
       return { label: t("btnCancel"), variant: "outline" as const, onPress: () => stopServer(true) };
     }
     if (p === "ready" || p === "generating" || p === "released" || p === "restoring") {
+      if (!isTargetModelLocal()) {
+        return {
+          label: t("btnDownloadStart"),
+          variant: "primary" as const,
+          onPress: () => handleStartAction(),
+        };
+      }
       return { label: t("btnStop"), variant: "outline" as const, onPress: () => stopServer(false) };
     }
     if (p === "stopping") {
@@ -318,6 +327,8 @@ export function MainPanel() {
     };
   };
 
+  const isSelectedLoaded = () => selectedModelRuntimeState()?.state === "ready";
+
   return (
     <View class="flex-1 bg-background">
       {/* Header */}
@@ -329,7 +340,7 @@ export function MainPanel() {
           <View class="min-w-0 flex-1 gap-0.5">
             <View class="flex-row items-center gap-1.5">
               <Text class="min-w-0 truncate text-[13.5px] font-semibold text-foreground">
-                {activeEngine() === "tensa" ? t("tensaName") : t("splashName")}
+                {t("tensaName")}
               </Text>
               <Badge label={t("nativeBadge")} tone="success" />
             </View>
@@ -402,17 +413,14 @@ export function MainPanel() {
           <Badge label={thermalMeta().label} tone={thermalMeta().tone} dot />
         </View>
 
-        {/* Engine & Model Card (No raw external server port — exposes Magpie model slug only) */}
+        {/* Tensa Multi-Model Daemon & Model Card */}
         <Card>
           <View class="flex-row items-center justify-between gap-2">
-            <View class="min-w-0 flex-1">
-              <Select
-                testID="engine-select"
-                accessibilityLabel={t("setEngineGroup")}
-                value={activeEngine()}
-                options={engineOptions()}
-                onChange={(v) => selectEngine(v as EngineId)}
-              />
+            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+              <Text class="min-w-0 truncate text-[12px] font-semibold text-foreground">
+                {t("daemonTitle")}
+              </Text>
+              <Badge label={t("daemonLocalCount", { n: localCount() })} tone="neutral" />
             </View>
             <Badge
               label={phaseMeta().label}
@@ -464,7 +472,7 @@ export function MainPanel() {
           <If
             when={
               selectedModel().compatibilityNote &&
-              !selectedModel().supportedEngines.includes(activeEngine())
+              !selectedModel().supportedEngines.includes("tensa")
             }
           >
             {(note) => (
@@ -612,7 +620,7 @@ export function MainPanel() {
                 {t("recWinner", {
                   model: selectedModel().name,
                   chip: hw().chipName,
-                  engine: rec().winner === "tensa" ? t("tensaName") : t("splashName"),
+                  engine: t("tensaName"),
                 })}
               </Text>
               <Badge label={`${rec().active.decodeTps.toFixed(0)} tok/s`} tone="success" />
@@ -701,7 +709,7 @@ export function MainPanel() {
                   >
                     <View class="flex-row items-center justify-between gap-1.5">
                       <Text class="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground">
-                        {`${item().engine.toUpperCase()} · ${item().label}`}
+                        {`TENSA · ${item().label}`}
                       </Text>
                       <If when={idx() === 0}>
                         <Badge label={t("benchWinnerTag")} tone="success" />
@@ -722,7 +730,7 @@ export function MainPanel() {
           </If>
         </Card>
 
-        {/* Memory Card (shows live TTL countdown & auto-load standby state) */}
+        {/* Memory Card (aggregate GPU memory across all resident models + per-model TTL & unload) */}
         <If when={isServerRunning()}>
           <Card
             title={t("secMemory")}
@@ -766,34 +774,61 @@ export function MainPanel() {
                 </Text>
               </View>
 
-              <View class="shrink-0">
-                <Button
-                  testID="unload-load-btn"
-                  label={m().released ? t("btnLoad") : t("btnUnload")}
-                  variant="outline"
-                  size="xs"
-                  disabled={m().restoring}
-                  onPress={() => {
-                    if (m().released) void loadWeights();
-                    else void unloadWeights();
-                  }}
-                />
+              <View class="shrink-0 flex-row items-center gap-1">
+                <If when={!isSelectedLoaded() && !m().restoring && selectedModel().isLocal}>
+                  <Button
+                    testID="unload-load-btn"
+                    label={t("btnLoad")}
+                    variant="outline"
+                    size="xs"
+                    disabled={m().restoring}
+                    onPress={() => void loadWeights(selectedModel().id)}
+                  />
+                </If>
+                <If when={!m().released}>
+                  <Button
+                    testID={isSelectedLoaded() ? "unload-load-btn" : "unload-all-btn"}
+                    label={loadedList().length > 1 ? t("btnUnloadAll") : t("btnUnload")}
+                    variant="outline"
+                    size="xs"
+                    disabled={m().restoring}
+                    onPress={() => void unloadWeights()}
+                  />
+                </If>
               </View>
             </View>
 
-            <If when={m().diskLimitBytes > 0}>
-              <View class="gap-1 pt-1 border-t border-border">
-                <View class="flex-row items-center justify-between">
-                  <Text class="text-[10.5px] text-muted-foreground">{t("diskCache")}</Text>
-                  <Text class="text-[10.5px] text-muted-foreground tabular-nums">
-                    {`${formatBytes(m().diskUsedBytes)} / ${formatBytes(m().diskLimitBytes)}`}
-                  </Text>
-                </View>
-                <SegmentedBar
-                  ratio={Math.min(1, m().diskUsedBytes / Math.max(1, m().diskLimitBytes))}
-                  tone="info"
-                  thin
-                />
+            <If when={loadedList().length > 0}>
+              <View class="gap-1 pt-1.5 border-t border-border">
+                <Text class="text-[10.5px] font-medium text-muted-foreground">
+                  {t("memLoadedModels", { n: loadedList().length })}
+                </Text>
+                <Each of={loadedList()}>
+                  {(rm) => (
+                    <View class="flex-row items-center justify-between gap-1.5 rounded bg-secondary/60 px-2 py-1">
+                      <Text class="min-w-0 flex-1 truncate text-[10.5px] font-mono text-foreground">
+                        {shortModelLabel(rm().id)}
+                      </Text>
+                      <Text class="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+                        {rm().state === "loading"
+                          ? t("memModelLoading")
+                          : `${formatBytes(rm().allocatedBytes)}${
+                              rm().ttlRemainingSeconds !== null
+                                ? ` · ${formatTtl(rm().ttlRemainingSeconds!)}`
+                                : ""
+                            }`}
+                      </Text>
+                      <If when={rm().state === "ready"}>
+                        <Button
+                          label={t("btnUnload")}
+                          variant="ghost"
+                          size="xs"
+                          onPress={() => void unloadModel(rm().id)}
+                        />
+                      </If>
+                    </View>
+                  )}
+                </Each>
               </View>
             </If>
           </Card>

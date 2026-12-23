@@ -1,8 +1,9 @@
-// Magpie provider plugin for Tensamo local Apple Silicon models (Tensa & Splash).
+// Magpie provider plugin for Tensamo local Apple Silicon models (Tensa multi-model runtime).
 //
 // Reads Tensamo's dynamic runtime state file (`~/.local/share/tensamo/runtime.json`,
-// written with mode 0600) on every model listing and request, so Tensamo never has
-// to mutate ~/.config/magpie/providers.json when ephemeral ports or tokens rotate.
+// written with mode 0600) on every model listing and request, exposing ALL locally installed
+// runnable Tensa models as available so requests transparently trigger on-demand GPU loading
+// and automatic per-model idle TTL unloading.
 
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -61,6 +62,38 @@ function isLoopbackBaseUrl(raw) {
   }
 }
 
+function inferCapability(rawCap, id, arch) {
+  const c = typeof rawCap === "string" ? rawCap.trim().toLowerCase() : "";
+  if (c) return c;
+  const hay = `${String(arch ?? "")} ${String(id ?? "")}`.toLowerCase();
+  if (hay.includes("cohere-transcribe") || hay.includes("cohere_asr")) return "asr";
+  if (hay.includes("voxcpm") || hay.includes("indextts") || hay.includes("index_tts")) return "tts";
+  if (hay.includes("ace-music") || hay.includes("ace_music")) return "music";
+  if (hay.includes("ltx-2") || hay.includes("wan_2.2") || hay.includes("wan-2.2")) return "video";
+  if (hay.includes("flux.1-schnell") || hay.includes("flux-schnell") || hay.includes("flux_schnell")) return "image";
+  if (hay.includes("unlimited-svg") || hay.includes("unlimited_svg")) return "svg";
+  if (hay.includes("realtime1-mini") || hay.includes("fish-realtime") || hay.includes("fish_realtime")) return "realtime";
+  if (hay.includes("strands-decider") || hay.includes("strands_decider")) return "decide";
+  return "chat";
+}
+
+function normalizeModel(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
+  if (!id) return null;
+  const architecture = typeof raw.architecture === "string" ? raw.architecture.trim() : "";
+  return {
+    id,
+    name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : id,
+    variant: typeof raw.variant === "string" ? raw.variant.trim() : "",
+    architecture,
+    capability: inferCapability(raw.capability, id, architecture),
+    context: Number(raw.context ?? 0),
+    hasVision: Boolean(raw.hasVision),
+    reasoning: Boolean(raw.reasoning),
+  };
+}
+
 function readLiveRuntime() {
   const file = runtimeFilePath();
   let parsed;
@@ -74,25 +107,34 @@ function readLiveRuntime() {
   if (!isLoopbackBaseUrl(parsed.baseUrl)) return null;
   const enginePid = Number(parsed.enginePid ?? 0);
   if (enginePid > 0 && !isPidAlive(enginePid)) return null;
+
+  const models = [];
+  const seen = new Set();
+  if (Array.isArray(parsed.models)) {
+    for (const item of parsed.models) {
+      const m = normalizeModel(item);
+      if (m && !seen.has(m.id)) {
+        seen.add(m.id);
+        models.push(m);
+      }
+    }
+  }
+  const primary = normalizeModel(parsed.model);
+  if (primary && !seen.has(primary.id)) {
+    seen.add(primary.id);
+    models.unshift(primary);
+  }
+
   return {
-    version: Number(parsed.version ?? 1),
+    version: Number(parsed.version ?? 2),
     status: "ready",
-    engine: parsed.engine === "splash" ? "splash" : "tensa",
+    engine: "tensa",
     enginePid: Number.isInteger(enginePid) && enginePid > 0 ? enginePid : 0,
     appPid: Number.isInteger(Number(parsed.appPid)) ? Number(parsed.appPid) : 0,
     baseUrl: String(parsed.baseUrl).trim().replace(/\/+$/, ""),
     token: typeof parsed.token === "string" ? parsed.token : "",
-    model:
-      parsed.model && typeof parsed.model === "object"
-        ? {
-            id: typeof parsed.model.id === "string" ? parsed.model.id.trim() : "",
-            name: typeof parsed.model.name === "string" ? parsed.model.name.trim() : "",
-            variant: typeof parsed.model.variant === "string" ? parsed.model.variant.trim() : "",
-            context: Number(parsed.model.context ?? 0),
-            hasVision: Boolean(parsed.model.hasVision),
-            reasoning: Boolean(parsed.model.reasoning),
-          }
-        : null,
+    model: primary ?? models[0] ?? null,
+    models,
     updatedAtMs: Number(parsed.updatedAtMs ?? 0),
   };
 }
@@ -130,14 +172,25 @@ function rewriteTargetUrl(inputUrl, baseUrl) {
   return `${cleanBase}${pathname}${parsed.search}`;
 }
 
-function buildModelEntry(runtime) {
-  const model = runtime.model;
+function buildModelEntry(model) {
   const ctx = Number(model.context);
   const contextLimit = Number.isFinite(ctx) && ctx > 0 ? Math.floor(ctx) : DEFAULT_CONTEXT;
-  const lowerId = String(model.id).toLowerCase();
-  const isAsr = lowerId.includes("cohere-transcribe") || lowerId.includes("cohere_asr");
-  const hasVision = !isAsr && Boolean(model.hasVision);
-  const tag = runtime.engine === "tensa" ? "Tensa · Local" : "Splash · Local";
+  const cap = inferCapability(model.capability, model.id, model.architecture);
+  const isChat = cap === "chat";
+  const isAsr = cap === "asr";
+  const isTts = cap === "tts";
+  const isImage = cap === "image";
+  const isMusic = cap === "music";
+  const isVideo = cap === "video";
+  const isSvg = cap === "svg";
+  const isDecide = cap === "decide";
+  const isRealtime = cap === "realtime";
+  const hasVision = (isChat || isSvg || isDecide) && Boolean(model.hasVision);
+
+  const also = isChat
+    ? ["@ai-sdk/anthropic", "@ai-sdk/openai"]
+    : ["@ai-sdk/openai"];
+
   return {
     id: model.id,
     providerID: PROVIDER_ID,
@@ -147,11 +200,7 @@ function buildModelEntry(runtime) {
       url: PLACEHOLDER_OPENAI_URL,
       npm: "@ai-sdk/openai-compatible",
     },
-    also: isAsr
-      ? ["@ai-sdk/openai"]
-      : runtime.engine === "splash" || lowerId.includes("qwen4")
-        ? ["@ai-sdk/anthropic", "@ai-sdk/openai"]
-        : ["@ai-sdk/anthropic"],
+    also,
     cost: {
       input: 0,
       output: 0,
@@ -163,26 +212,26 @@ function buildModelEntry(runtime) {
       output: DEFAULT_OUTPUT,
     },
     capabilities: {
-      temperature: !isAsr,
-      reasoning: !isAsr && Boolean(model.reasoning),
-      attachment: hasVision || isAsr,
-      toolcall: !isAsr,
+      temperature: isChat,
+      reasoning: isChat && Boolean(model.reasoning),
+      attachment: hasVision || isAsr || isRealtime,
+      toolcall: isChat,
       input: {
-        text: !isAsr,
-        image: hasVision,
-        audio: isAsr,
+        text: !isAsr && !isSvg,
+        image: hasVision || isSvg,
+        audio: isAsr || isRealtime,
         video: false,
         pdf: false,
       },
       output: {
-        text: true,
-        image: false,
-        audio: false,
-        video: false,
+        text: isChat || isAsr || isSvg || isDecide || isRealtime,
+        image: isImage,
+        audio: isTts || isMusic || isRealtime,
+        video: isVideo,
         pdf: false,
       },
     },
-    tag,
+    tag: "Tensa · Local",
   };
 }
 
@@ -190,7 +239,7 @@ function stoppedResponse() {
   return new Response(
     JSON.stringify({
       error: {
-        message: "Tensamo local engine is stopped. Start a model in Tensamo first.",
+        message: "Tensamo local daemon is stopped. Open Tensamo to start the Tensa runtime.",
         type: "server_error",
         code: "tensamo_stopped",
       },
@@ -266,35 +315,47 @@ async function fetchJsonWithTimeout(url, headers) {
 
 async function probeEngineTelemetry(runtime) {
   const headers = authHeaders(runtime);
-  if (runtime.engine === "tensa") {
-    const [status, modelsBody] = await Promise.all([
-      fetchJsonWithTimeout(`${runtime.baseUrl}/v1/runtime/status`, headers),
-      fetchJsonWithTimeout(`${runtime.baseUrl}/v1/runtime/models`, headers).catch(() => ({ models: [] })),
-    ]);
-    const list = Array.isArray(modelsBody?.models) ? modelsBody.models : [];
-    const targetId = runtime.model?.id ?? "";
-    const entry = list.find((item) => item?.descriptor?.id === targetId) ?? list[0];
-    const loaded = entry ? entry.state === "ready" : Number(status?.loadedModels ?? status?.loaded_models ?? 0) > 0;
-    const usedBytes = loaded
-      ? Number(
-          status?.deviceAllocatedBytes ??
-            status?.device_allocated_bytes ??
-            entry?.allocatedBytes ??
-            status?.trackedModelBytes ??
-            0,
-        )
-      : 0;
-    const budgetBytes = Number(status?.memoryBudgetBytes ?? status?.memory_budget_bytes ?? 0);
-    const active = Number(entry?.activeLeases ?? 0);
-    return { loaded, usedBytes, budgetBytes, active };
+  const [status, modelsBody] = await Promise.all([
+    fetchJsonWithTimeout(`${runtime.baseUrl}/v1/runtime/status`, headers),
+    fetchJsonWithTimeout(`${runtime.baseUrl}/v1/runtime/models`, headers).catch(() => ({ models: [] })),
+  ]);
+  const list = Array.isArray(modelsBody?.models) ? modelsBody.models : [];
+  const loadedEntries = list.filter((item) => item?.state === "ready");
+  const loadedCount = loadedEntries.length > 0
+    ? loadedEntries.length
+    : Number(status?.loadedModels ?? status?.loaded_models ?? 0);
+  const loaded = loadedCount > 0;
+  const sumEntryBytes = loadedEntries.reduce((acc, item) => acc + Number(item?.allocatedBytes ?? 0), 0);
+  const usedBytes = loaded
+    ? Number(
+        status?.deviceAllocatedBytes ??
+          status?.device_allocated_bytes ??
+          status?.trackedModelBytes ??
+          sumEntryBytes ??
+          0,
+      )
+    : 0;
+  const budgetBytes = Number(status?.memoryBudgetBytes ?? status?.memory_budget_bytes ?? 0);
+
+  const loadMap = {};
+  for (const m of runtime.models) {
+    loadMap[m.id] = 0;
+  }
+  for (const item of list) {
+    const id = item?.descriptor?.id;
+    if (typeof id === "string" && id) {
+      loadMap[id] = Number(item?.activeLeases ?? 0) > 0 ? 100 : 0;
+    }
   }
 
-  const st = await fetchJsonWithTimeout(`${runtime.baseUrl}/status`, headers);
-  const loaded = !st?.weights?.released;
-  const usedBytes = loaded ? Number(st?.memory_actual?.current_bytes ?? 0) : 0;
-  const budgetBytes = Number(st?.memory_plan?.budget?.hard_budget_bytes ?? 0);
-  const active = Number(st?.scheduler?.decoding ?? 0) + Number(st?.scheduler?.prefilling ?? 0);
-  return { loaded, usedBytes, budgetBytes, active };
+  return {
+    loaded,
+    loadedCount,
+    loadedIds: loadedEntries.map((e) => e?.descriptor?.id).filter(Boolean),
+    usedBytes,
+    budgetBytes,
+    loadMap,
+  };
 }
 
 export async function TensamoPlugin(input) {
@@ -315,10 +376,12 @@ export async function TensamoPlugin(input) {
       id: PROVIDER_ID,
       async models() {
         const runtime = readLiveRuntime();
-        if (!runtime?.model?.id) return {};
-        return {
-          [runtime.model.id]: buildModelEntry(runtime),
-        };
+        if (!runtime || runtime.models.length === 0) return {};
+        const out = {};
+        for (const model of runtime.models) {
+          out[model.id] = buildModelEntry(model);
+        }
+        return out;
       },
     },
 
@@ -361,40 +424,51 @@ export async function TensamoPlugin(input) {
           };
         }
 
-        const engineLabel = runtime.engine === "tensa" ? "Tensa" : "Splash";
-        const modelLabel = runtime.model?.name || runtime.model?.id || "Local Model";
+        const totalAvailable = runtime.models.length;
+        const nameById = new Map(runtime.models.map((m) => [m.id, m.name || m.id]));
         let loaded = false;
+        let loadedCount = 0;
+        let loadedIds = [];
         let usedBytes = 0;
         let budgetBytes = 0;
-        let active = 0;
 
         try {
           const telemetry = await probeEngineTelemetry(runtime);
           loaded = telemetry.loaded;
+          loadedCount = telemetry.loadedCount;
+          loadedIds = telemetry.loadedIds;
           usedBytes = telemetry.usedBytes;
           budgetBytes = telemetry.budgetBytes;
-          active = telemetry.active;
-          if (runtime.model?.id) {
+          if (Object.keys(telemetry.loadMap).length > 0) {
             try {
-              input?.magpie?.load?.(PROVIDER_ID, { [runtime.model.id]: active > 0 ? 100 : 0 });
+              input?.magpie?.load?.(PROVIDER_ID, telemetry.loadMap);
             } catch {}
           }
         } catch (err) {
           return {
-            plan: engineLabel,
-            user: modelLabel,
+            plan: "Tensa",
+            user: `${totalAvailable} local models`,
             error: String(err?.message ?? err),
             windows: [],
             actions: [openTensamoAction()],
           };
         }
 
+        const userLabel =
+          loadedCount === 1 && loadedIds[0]
+            ? nameById.get(loadedIds[0]) || loadedIds[0]
+            : loadedCount > 1
+              ? `${loadedCount} loaded · ${totalAvailable} local`
+              : totalAvailable === 1
+                ? nameById.get(runtime.models[0].id) || runtime.models[0].id
+                : `${totalAvailable} local models`;
+
         const pct = budgetBytes > 0 ? Math.min(100, Math.round((usedBytes / budgetBytes) * 100)) : 0;
         const display = loaded
           ? budgetBytes > 0
             ? `${formatGb(usedBytes)} / ${formatGb(budgetBytes)}`
             : formatGb(usedBytes)
-          : "0 GB · Standby";
+          : `0 GB · Standby (${totalAvailable} available)`;
 
         const actions = [];
         if (loaded) {
@@ -407,8 +481,8 @@ export async function TensamoPlugin(input) {
         actions.push(openTensamoAction());
 
         return {
-          plan: engineLabel,
-          user: modelLabel,
+          plan: "Tensa",
+          user: userLabel,
           windows: [
             {
               name: "GPU Memory",
@@ -425,19 +499,14 @@ export async function TensamoPlugin(input) {
           const runtime = readLiveRuntime();
           if (!runtime) {
             return {
-              message: "Tensamo engine is already stopped.",
-              messages: { zh: "Tensamo 引擎当前已停止。" },
+              message: "Tensamo daemon is already stopped.",
+              messages: { zh: "Tensamo 服务当前已停止。" },
             };
           }
-          const url =
-            runtime.engine === "tensa"
-              ? `${runtime.baseUrl}/v1/runtime/models/unload`
-              : `${runtime.baseUrl}/v1/memory/release`;
-          const body = runtime.engine === "tensa" ? JSON.stringify({ all: true }) : "{}";
-          const res = await globalThis.fetch(url, {
+          const res = await globalThis.fetch(`${runtime.baseUrl}/v1/runtime/models/unload`, {
             method: "POST",
             headers: authHeaders(runtime, true),
-            body,
+            body: JSON.stringify({ all: true }),
             signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
           });
           if (!res.ok) {
@@ -445,7 +514,7 @@ export async function TensamoPlugin(input) {
           }
           return {
             message: "GPU memory unloaded.",
-            messages: { zh: "已卸载 GPU 显存。" },
+            messages: { zh: "已卸载全部 GPU 显存。" },
           };
         }
 

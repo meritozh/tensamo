@@ -66,7 +66,7 @@ pub struct Engines;
 
 #[module]
 impl Engines {
-    /// Checks whether the linked Tensa host and bundled Splash runtime are present.
+    /// Checks whether the linked Tensa host binary is present.
     pub fn availability() -> EngineAvailability {
         supervisor::check_availability()
     }

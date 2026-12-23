@@ -45,6 +45,8 @@ pub struct RuntimeModelInfo {
     pub id: String,
     pub name: String,
     pub variant: String,
+    pub architecture: String,
+    pub capability: String,
     pub context: u32,
     pub has_vision: bool,
     pub reasoning: bool,
@@ -175,41 +177,59 @@ pub fn materialize_plugin_files(dir: &Path) -> Result<bool, String> {
     Ok(changed)
 }
 
-/// Writes the live engine endpoint & ephemeral token to `runtime.json` (mode `0600`).
+fn model_to_json(model: &RuntimeModelInfo) -> Value {
+    json!({
+        "id": model.id,
+        "name": if model.name.is_empty() { &model.id } else { &model.name },
+        "variant": model.variant,
+        "architecture": model.architecture,
+        "capability": if model.capability.is_empty() { "chat" } else { &model.capability },
+        "context": model.context,
+        "hasVision": model.has_vision,
+        "reasoning": model.reasoning,
+    })
+}
+
+/// Writes the live Tensa daemon endpoint, ephemeral token, and full local model list to `runtime.json` (mode `0600`).
 pub fn write_runtime_ready(
     port: u32,
-    engine: &str,
     engine_pid: u32,
     token: &str,
-    model: &RuntimeModelInfo,
+    models: &[RuntimeModelInfo],
+    primary_model_id: Option<&str>,
 ) -> Result<(), String> {
-    write_runtime_ready_at(&runtime_file_path(), port, engine, engine_pid, token, model)
+    write_runtime_ready_at(
+        &runtime_file_path(),
+        port,
+        engine_pid,
+        token,
+        models,
+        primary_model_id,
+    )
 }
 
 fn write_runtime_ready_at(
     path: &Path,
     port: u32,
-    engine: &str,
     engine_pid: u32,
     token: &str,
-    model: &RuntimeModelInfo,
+    models: &[RuntimeModelInfo],
+    primary_model_id: Option<&str>,
 ) -> Result<(), String> {
+    let primary = primary_model_id
+        .and_then(|pid| models.iter().find(|m| m.id == pid))
+        .or_else(|| models.first());
+    let models_json: Vec<Value> = models.iter().map(model_to_json).collect();
     let payload = json!({
-        "version": 1,
+        "version": 2,
         "status": "ready",
-        "engine": engine,
+        "engine": "tensa",
         "enginePid": engine_pid,
         "appPid": std::process::id(),
         "baseUrl": format!("http://127.0.0.1:{port}"),
         "token": token,
-        "model": {
-            "id": model.id,
-            "name": if model.name.is_empty() { &model.id } else { &model.name },
-            "variant": model.variant,
-            "context": model.context,
-            "hasVision": model.has_vision,
-            "reasoning": model.reasoning,
-        },
+        "model": primary.map(model_to_json).unwrap_or(Value::Null),
+        "models": models_json,
         "updatedAtMs": now_ms(),
     });
     let bytes = serde_json::to_vec_pretty(&payload)
@@ -224,8 +244,9 @@ pub fn write_runtime_stopped() -> Result<(), String> {
 
 fn write_runtime_stopped_at(path: &Path) -> Result<(), String> {
     let payload = json!({
-        "version": 1,
+        "version": 2,
         "status": "stopped",
+        "models": [],
         "updatedAtMs": now_ms(),
     });
     let bytes = serde_json::to_vec_pretty(&payload)
@@ -686,23 +707,47 @@ mod tests {
     fn runtime_json_written_atomically_with_0600_mode() {
         let tmp = make_temp_dir("tensamo-runtime");
         let path = tmp.join("runtime.json");
-        let model = RuntimeModelInfo {
-            id: "unsloth/gemma-4-E4B-it-UD-MLX-4bit".to_owned(),
-            name: "gemma-4-E4B-it".to_owned(),
-            variant: "MLX-4BIT".to_owned(),
-            context: 131_072,
-            has_vision: true,
-            reasoning: false,
-        };
-        write_runtime_ready_at(&path, 54321, "tensa", std::process::id(), "sk-secret", &model)
-            .unwrap();
+        let models = vec![
+            RuntimeModelInfo {
+                id: "unsloth/gemma-4-E4B-it-UD-MLX-4bit".to_owned(),
+                name: "gemma-4-E4B-it".to_owned(),
+                variant: "MLX-4BIT".to_owned(),
+                architecture: "gemma4".to_owned(),
+                capability: "chat".to_owned(),
+                context: 131_072,
+                has_vision: true,
+                reasoning: false,
+            },
+            RuntimeModelInfo {
+                id: "CohereLabs/cohere-transcribe-2.0-nano".to_owned(),
+                name: "cohere-transcribe-2.0-nano".to_owned(),
+                variant: "MLX".to_owned(),
+                architecture: "cohere_asr".to_owned(),
+                capability: "asr".to_owned(),
+                context: 4_096,
+                has_vision: false,
+                reasoning: false,
+            },
+        ];
+        write_runtime_ready_at(
+            &path,
+            54321,
+            std::process::id(),
+            "sk-secret",
+            &models,
+            Some("unsloth/gemma-4-E4B-it-UD-MLX-4bit"),
+        )
+        .unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         let ready: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(ready["version"], 2);
         assert_eq!(ready["status"], "ready");
         assert_eq!(ready["baseUrl"], "http://127.0.0.1:54321");
         assert_eq!(ready["token"], "sk-secret");
         assert_eq!(ready["model"]["id"], "unsloth/gemma-4-E4B-it-UD-MLX-4bit");
+        assert_eq!(ready["models"].as_array().unwrap().len(), 2);
+        assert_eq!(ready["models"][1]["capability"], "asr");
 
         write_runtime_stopped_at(&path).unwrap();
         let mode2 = fs::metadata(&path).unwrap().permissions().mode() & 0o777;

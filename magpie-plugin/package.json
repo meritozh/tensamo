@@ -1,7 +1,7 @@
 {
   "name": "magpie-plugin-tensamo",
   "version": "0.1.0",
-  "description": "Magpie provider plugin for Tensamo local Apple Silicon models (Tensa & Splash)",
+  "description": "Magpie provider plugin for Tensamo local Apple Silicon models (Tensa multi-model runtime)",
   "type": "module",
   "main": "./index.mjs",
   "exports": {

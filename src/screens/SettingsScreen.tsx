@@ -1,13 +1,11 @@
 import { Scroll, Text, View, signal } from "nsh";
-import { Button as BaseButton, Progress } from "nsh/base";
+import { Progress } from "nsh/base";
 import {
   Badge,
   Button,
   Card,
   IconButton,
   Input,
-  MOTION,
-  SPRING,
   SegmentedBar,
   SegmentedControl,
   Select,
@@ -15,9 +13,9 @@ import {
   type SelectOption,
 } from "../ui";
 import {
-  activeEngine,
   activeTuning,
   appVersion,
+  autoStartEnabled,
   autoUnloadEnabled,
   availableUpdate,
   cancelUpdateDownload,
@@ -41,9 +39,9 @@ import {
   recommendation,
   refreshHardwareAndModels,
   restartServer,
-  selectEngine,
   selectedModel,
   setAppLocale,
+  setAutoStartEnabled,
   setAutoUnloadEnabled,
   setCustomMirrorUrl,
   setDownloadSource,
@@ -191,58 +189,29 @@ export function SettingsScreen() {
           </View>
         </If>
 
-        {/* Engine & Runtime */}
+        {/* Tensa Runtime Status */}
         <Card title={t("setEngineGroup")}>
-          <View class="gap-1.5">
-            <BaseButton
-              testID="pick-engine-splash"
-              accessibilityLabel="Select Splash"
-              onPress={() => selectEngine("splash")}
-              class={`rounded-(--radius-control) border border-border p-2.5 gap-1 hover:bg-secondary ${MOTION.subtlePressClass}`}
-              classList={{ "border-primary bg-secondary/70": activeEngine() === "splash" }}
-              style={{ transitionTimingFunction: SPRING.snappy }}
-            >
-              <View class="flex-row items-center justify-between">
-                <Text class="text-[12px] font-semibold text-foreground">
-                  {`${t("splashName")} ${avail().splashVersion}`}
-                </Text>
-                <Badge
-                  label={avail().splashReady ? t("setEngineReady") : t("setEngineMissing")}
-                  tone={avail().splashReady ? "success" : "warning"}
-                />
-              </View>
-              <Text class="text-[10.5px] text-muted-foreground">{t("splashSub")}</Text>
-              <If when={avail().splashNote}>
-                <Text class="text-[10px] text-muted-foreground">{avail().splashNote}</Text>
-              </If>
-            </BaseButton>
-
-            <BaseButton
-              testID="pick-engine-tensa"
-              accessibilityLabel="Select Tensa"
-              onPress={() => selectEngine("tensa")}
-              class={`rounded-(--radius-control) border border-border p-2.5 gap-1 hover:bg-secondary ${MOTION.subtlePressClass}`}
-              classList={{ "border-primary bg-secondary/70": activeEngine() === "tensa" }}
-              style={{ transitionTimingFunction: SPRING.snappy }}
-            >
-              <View class="flex-row items-center justify-between">
-                <Text class="text-[12px] font-semibold text-foreground">
-                  {`${t("tensaName")} ${avail().tensaVersion}`}
-                </Text>
-                <Badge
-                  label={avail().tensaReady ? t("setEngineReady") : t("setEngineMissing")}
-                  tone={avail().tensaReady ? "success" : "warning"}
-                />
-              </View>
-              <Text class="text-[10.5px] text-muted-foreground">{t("tensaSub")}</Text>
-              <If when={avail().tensaNote}>
-                <Text class="text-[10px] text-muted-foreground">{avail().tensaNote}</Text>
-              </If>
-            </BaseButton>
+          <View
+            testID="tensa-runtime-card"
+            class="rounded-(--radius-control) border border-primary bg-secondary/70 p-2.5 gap-1"
+          >
+            <View class="flex-row items-center justify-between">
+              <Text class="text-[12px] font-semibold text-foreground">
+                {`${t("tensaName")} ${avail().tensaVersion}`}
+              </Text>
+              <Badge
+                label={avail().tensaReady ? t("setEngineReady") : t("setEngineMissing")}
+                tone={avail().tensaReady ? "success" : "warning"}
+              />
+            </View>
+            <Text class="text-[10.5px] text-muted-foreground">{t("tensaSub")}</Text>
+            <If when={avail().tensaNote}>
+              <Text class="text-[10px] text-muted-foreground">{avail().tensaNote}</Text>
+            </If>
           </View>
         </Card>
 
-        {/* Engine Performance Knobs */}
+        {/* Tensa Performance Knobs */}
         <Card
           title={`${t("setTuningGroup")} · ${selectedModel().name}`}
           subtitle={`${formatBytes(mem().totalBytes)} / ${formatBytes(mem().budgetBytes)}`}
@@ -288,186 +257,92 @@ export function SettingsScreen() {
             onChange={(c) => updateTuning({ noVision: c })}
           />
 
-          {/* Tensa-specific tuning controls */}
-          <If when={activeEngine() === "tensa"}>
-            <View class="gap-2 pt-2 border-t border-border">
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaProfile")}</Text>
-                <View class="w-32 shrink-0">
-                  <Select
-                    value={tuning().tensaProfile}
-                    options={[
-                      { value: "fast", label: "fast" },
-                      { value: "balanced", label: "balanced" },
-                      { value: "native", label: "native" },
-                      { value: "compact", label: "compact" },
-                    ]}
-                    onChange={(v) => {
-                      const profile = v as "fast" | "balanced" | "native" | "compact";
-                      const ramGb = hardware().totalMemoryBytes / 1e9;
-                      updateTuning({
-                        tensaProfile: profile,
-                        tensaDenseBits:
-                          profile === "native" ? "native" : profile === "balanced" ? "6" : "4",
-                        tensaPleResident: profile === "native" && ramGb >= 64,
-                      });
-                    }}
-                  />
-                </View>
+          <View class="gap-2 pt-2 border-t border-border">
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaProfile")}</Text>
+              <View class="w-32 shrink-0">
+                <Select
+                  value={tuning().tensaProfile}
+                  options={[
+                    { value: "fast", label: "fast" },
+                    { value: "balanced", label: "balanced" },
+                    { value: "native", label: "native" },
+                    { value: "compact", label: "compact" },
+                  ]}
+                  onChange={(v) => {
+                    const profile = v as "fast" | "balanced" | "native" | "compact";
+                    const ramGb = hardware().totalMemoryBytes / 1e9;
+                    updateTuning({
+                      tensaProfile: profile,
+                      tensaDenseBits:
+                        profile === "native" ? "native" : profile === "balanced" ? "6" : "4",
+                      tensaPleResident: profile === "native" && ramGb >= 64,
+                    });
+                  }}
+                />
               </View>
-
-              <Switch
-                checked={tuning().tensaMtp}
-                label={t("tensaMtp")}
-                onChange={(c) => updateTuning({ tensaMtp: c })}
-              />
-
-              <If when={tuning().tensaMtp}>
-                <View class="flex-row items-center justify-between gap-2">
-                  <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaMtpDepth")}</Text>
-                  <View class="w-24 shrink-0">
-                    <Select
-                      value={String(tuning().tensaMtpDepth)}
-                      options={[
-                        { value: "1", label: "K = 1" },
-                        { value: "2", label: "K = 2" },
-                        { value: "3", label: "K = 3" },
-                      ]}
-                      onChange={(v) =>
-                        updateTuning({ tensaMtpDepth: Number(v) as 1 | 2 | 3 })
-                      }
-                    />
-                  </View>
-                </View>
-              </If>
-
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaDenseBits")}</Text>
-                <View class="w-36 shrink-0">
-                  <Select
-                    value={tuning().tensaDenseBits}
-                    options={[
-                      { value: "native", label: "native (8b)" },
-                      { value: "6", label: "6-bit" },
-                      { value: "4", label: "4-bit" },
-                    ]}
-                    onChange={(v) =>
-                      updateTuning({ tensaDenseBits: v as "native" | "6" | "4" })
-                    }
-                  />
-                </View>
-              </View>
-
-              <Switch
-                checked={tuning().tensaPleResident}
-                label={t("tensaPleRes")}
-                onChange={(c) => updateTuning({ tensaPleResident: c })}
-              />
             </View>
-          </If>
 
-          {/* Splash-specific tuning controls */}
-          <If when={activeEngine() === "splash"}>
-            <View class="gap-2 pt-2 border-t border-border">
+            <Switch
+              checked={tuning().tensaMtp}
+              label={t("tensaMtp")}
+              onChange={(c) => updateTuning({ tensaMtp: c })}
+            />
+
+            <If when={tuning().tensaMtp}>
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("splashKvFmt")}</Text>
-                <View class="w-36 shrink-0">
+                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaMtpDepth")}</Text>
+                <View class="w-24 shrink-0">
                   <Select
-                    value={tuning().splashKvFormat}
+                    value={String(tuning().tensaMtpDepth)}
                     options={[
-                      { value: "int8", label: "int8" },
-                      { value: "nvfp4", label: "nvfp4" },
-                      { value: "bf16", label: "bf16" },
+                      { value: "1", label: "K = 1" },
+                      { value: "2", label: "K = 2" },
+                      { value: "3", label: "K = 3" },
                     ]}
                     onChange={(v) =>
-                      updateTuning({ splashKvFormat: v as "int8" | "nvfp4" | "bf16" })
+                      updateTuning({ tensaMtpDepth: Number(v) as 1 | 2 | 3 })
                     }
                   />
                 </View>
               </View>
+            </If>
 
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("splashStateFmt")}</Text>
-                <View class="w-36 shrink-0">
-                  <Select
-                    value={tuning().splashStateFormat}
-                    options={[
-                      { value: "bf16", label: "bf16" },
-                      { value: "fp32", label: "fp32" },
-                    ]}
-                    onChange={(v) =>
-                      updateTuning({ splashStateFormat: v as "bf16" | "fp32" })
-                    }
-                  />
-                </View>
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaDenseBits")}</Text>
+              <View class="w-36 shrink-0">
+                <Select
+                  value={tuning().tensaDenseBits}
+                  options={[
+                    { value: "native", label: "native (8b)" },
+                    { value: "6", label: "6-bit" },
+                    { value: "4", label: "4-bit" },
+                  ]}
+                  onChange={(v) =>
+                    updateTuning({ tensaDenseBits: v as "native" | "6" | "4" })
+                  }
+                />
               </View>
-
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("splashWeights")}</Text>
-                <View class="w-36 shrink-0">
-                  <Select
-                    value={tuning().splashWeights}
-                    options={[
-                      { value: "auto", label: "auto (Q8)" },
-                      { value: "original", label: "original" },
-                    ]}
-                    onChange={(v) =>
-                      updateTuning({ splashWeights: v as "auto" | "original" })
-                    }
-                  />
-                </View>
-              </View>
-
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("splashPleMem")}</Text>
-                <View class="w-36 shrink-0">
-                  <Select
-                    value={tuning().splashPleMemory}
-                    options={[
-                      { value: "auto", label: "auto (stream)" },
-                      { value: "off", label: "off (resident)" },
-                    ]}
-                    onChange={(v) =>
-                      updateTuning({ splashPleMemory: v as "auto" | "off" })
-                    }
-                  />
-                </View>
-              </View>
-
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("splashPleCache")}</Text>
-                <View class="w-36 shrink-0">
-                  <Select
-                    value={tuning().splashPleFileCache}
-                    options={[
-                      { value: "auto", label: "auto" },
-                      { value: "on", label: "on" },
-                      { value: "off", label: "off" },
-                    ]}
-                    onChange={(v) =>
-                      updateTuning({ splashPleFileCache: v as "auto" | "on" | "off" })
-                    }
-                  />
-                </View>
-              </View>
-
-              <Switch
-                checked={tuning().splashDisableAne}
-                label={t("splashDisableAne")}
-                onChange={(c) => updateTuning({ splashDisableAne: c })}
-              />
-
-              <Switch
-                checked={tuning().splashPersistentCache}
-                label={t("splashPersistCache")}
-                onChange={(c) => updateTuning({ splashPersistentCache: c })}
-              />
             </View>
-          </If>
+
+            <Switch
+              checked={tuning().tensaPleResident}
+              label={t("tensaPleRes")}
+              onChange={(c) => updateTuning({ tensaPleResident: c })}
+            />
+          </View>
         </Card>
 
-        {/* Magpie Gateway & Lifecycle (zero external ports, zero Keychain) */}
+        {/* Resident Daemon & Magpie Gateway */}
         <Card title={t("setMagpieGroup")}>
+          <Switch
+            testID="auto-start-switch"
+            checked={autoStartEnabled()}
+            label={t("setAutoStart")}
+            description={t("setAutoStartDesc")}
+            onChange={(c) => setAutoStartEnabled(c)}
+          />
+
           <Switch
             testID="magpie-auto-sync-switch"
             checked={magpieAutoSync()}
@@ -627,7 +502,7 @@ export function SettingsScreen() {
           </View>
 
           <View class="gap-1">
-            <Text class="text-[11.5px] text-foreground">{t("setTheme")}</Text>
+            <Text class="text-[11px] text-foreground">{t("setTheme")}</Text>
             <SegmentedControl
               value={themeSetting()}
               options={themeOptions()}

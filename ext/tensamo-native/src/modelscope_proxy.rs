@@ -4,7 +4,7 @@
 //! ModelScope's REST API does not match Hugging Face Hub's `/api/models/...` and
 //! `/{owner}/{repo}/resolve/...` protocol. Running this lightweight loopback adapter
 //! on `127.0.0.1:<ephemeral>` and injecting `HF_ENDPOINT=http://127.0.0.1:<port>`
-//! allows unmodified `huggingface_hub` clients (such as bundled Splash) as well as
+//! allows unmodified Hugging Face Hub clients (such as Tensa's hub client) to download
 //! any HF-compatible tool to download checkpoints directly from ModelScope's CDN
 //! (with full HTTP Range / 206 support) into the standard `~/.cache/huggingface/hub`
 //! cache directory.

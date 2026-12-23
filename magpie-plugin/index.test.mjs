@@ -55,125 +55,107 @@ describe("magpie-plugin-tensamo", () => {
     expect(res.key).toBe("tensamo-local");
   });
 
-  test("provider.models handles missing, stopped, dead PID, and live Tensa/Splash states", async () => {
+  test("provider.models exposes all locally installed Tensa models simultaneously", async () => {
     const plugin = await TensamoPlugin({});
 
     // Missing file
     expect(await plugin.provider.models()).toEqual({});
 
     // Stopped status
-    writeRuntime({ version: 1, status: "stopped", updatedAtMs: Date.now() });
+    writeRuntime({ version: 2, status: "stopped", models: [], updatedAtMs: Date.now() });
     expect(await plugin.provider.models()).toEqual({});
 
     // Dead PID
     writeRuntime({
-      version: 1,
+      version: 2,
       status: "ready",
       engine: "tensa",
       enginePid: 999999,
       baseUrl: "http://127.0.0.1:45678",
       token: "sk-dead",
-      model: { id: "dead/model", name: "Dead", context: 65536 },
+      models: [{ id: "dead/model", name: "Dead", context: 65536 }],
     });
     expect(await plugin.provider.models()).toEqual({});
 
-    // Live Tensa
+    // Live multi-model Tensa daemon (Gemma4 + Qwen4 + Cohere ASR + VoxCPM TTS)
     writeRuntime({
-      version: 1,
+      version: 2,
       status: "ready",
       engine: "tensa",
       enginePid: process.pid,
       baseUrl: "http://127.0.0.1:45678",
       token: "sk-live",
-      model: {
-        id: "unsloth/gemma-4-E4B-it-UD-MLX-4bit",
-        name: "gemma-4-E4B-it",
-        context: 131072,
-        hasVision: true,
-        reasoning: false,
-      },
+      models: [
+        {
+          id: "unsloth/gemma-4-E4B-it-UD-MLX-4bit",
+          name: "gemma-4-E4B-it",
+          architecture: "gemma4",
+          capability: "chat",
+          context: 131072,
+          hasVision: true,
+          reasoning: false,
+        },
+        {
+          id: "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+          name: "Qwen4-35B-A3B",
+          architecture: "qwen4",
+          capability: "chat",
+          context: 262144,
+          hasVision: false,
+          reasoning: true,
+        },
+        {
+          id: "CohereLabs/cohere-transcribe-2.0-nano",
+          name: "Cohere Transcribe 2.0 Nano",
+          architecture: "cohere_asr",
+          capability: "asr",
+          context: 4096,
+          hasVision: false,
+          reasoning: false,
+        },
+        {
+          id: "mlx-community/VoxCPM2-8bit",
+          name: "VoxCPM2",
+          architecture: "voxcpm",
+          capability: "tts",
+          context: 4096,
+          hasVision: false,
+          reasoning: false,
+        },
+      ],
     });
-    const tensaModels = await plugin.provider.models();
-    const g = tensaModels["unsloth/gemma-4-E4B-it-UD-MLX-4bit"];
+
+    const allModels = await plugin.provider.models();
+    expect(Object.keys(allModels)).toHaveLength(4);
+
+    const g = allModels["unsloth/gemma-4-E4B-it-UD-MLX-4bit"];
     expect(g).toBeDefined();
-    expect(g.also).toEqual(["@ai-sdk/anthropic"]);
+    expect(g.also).toEqual(["@ai-sdk/anthropic", "@ai-sdk/openai"]);
     expect(g.free).toBe(true);
     expect(g.limit.context).toBe(131072);
     expect(g.capabilities.input.image).toBe(true);
     expect(g.tag).toBe("Tensa · Local");
     expect(g.tag.length).toBeLessThanOrEqual(16);
 
-    // Live Tensa (Qwen4 advertises Responses API too)
-    writeRuntime({
-      version: 1,
-      status: "ready",
-      engine: "tensa",
-      enginePid: process.pid,
-      baseUrl: "http://127.0.0.1:45678",
-      token: "sk-live-qwen",
-      model: {
-        id: "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
-        name: "Qwen4-35B-A3B",
-        context: 131072,
-        hasVision: false,
-        reasoning: true,
-      },
-    });
-    const tensaQwenModels = await plugin.provider.models();
-    const qwenTensa = tensaQwenModels["mlx-community/Qwen4-35B-A3B-oQ4e-mtp"];
-    expect(qwenTensa).toBeDefined();
-    expect(qwenTensa.also).toEqual(["@ai-sdk/anthropic", "@ai-sdk/openai"]);
-
-    // Live Splash
-    writeRuntime({
-      version: 1,
-      status: "ready",
-      engine: "splash",
-      enginePid: process.pid,
-      baseUrl: "http://127.0.0.1:45679",
-      token: "sk-splash",
-      model: {
-        id: "unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M",
-        name: "Qwen3.6-35B-A3B",
-        context: 262144,
-        hasVision: false,
-        reasoning: true,
-      },
-    });
-    const splashModels = await plugin.provider.models();
-    const q = splashModels["unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"];
+    const q = allModels["mlx-community/Qwen4-35B-A3B-oQ4e-mtp"];
     expect(q).toBeDefined();
     expect(q.also).toEqual(["@ai-sdk/anthropic", "@ai-sdk/openai"]);
     expect(q.capabilities.reasoning).toBe(true);
-    expect(q.tag).toBe("Splash · Local");
-    expect(q.tag.length).toBeLessThanOrEqual(16);
 
-    // Live Tensa (Cohere ASR)
-    writeRuntime({
-      version: 1,
-      status: "ready",
-      engine: "tensa",
-      enginePid: process.pid,
-      baseUrl: "http://127.0.0.1:45680",
-      token: "sk-asr",
-      model: {
-        id: "CohereLabs/cohere-transcribe-2.0-nano",
-        name: "Cohere Transcribe 2.0 Nano",
-        context: 4096,
-        hasVision: false,
-        reasoning: false,
-      },
-    });
-    const asrModels = await plugin.provider.models();
-    const asr = asrModels["CohereLabs/cohere-transcribe-2.0-nano"];
+    const asr = allModels["CohereLabs/cohere-transcribe-2.0-nano"];
     expect(asr).toBeDefined();
     expect(asr.also).toEqual(["@ai-sdk/openai"]);
     expect(asr.capabilities.input.audio).toBe(true);
     expect(asr.capabilities.input.image).toBe(false);
     expect(asr.capabilities.toolcall).toBe(false);
+
+    const tts = allModels["mlx-community/VoxCPM2-8bit"];
+    expect(tts).toBeDefined();
+    expect(tts.capabilities.output.audio).toBe(true);
+    expect(tts.capabilities.toolcall).toBe(false);
   });
 
-  test("rewriteTargetUrl normalizes OpenAI/Anthropic/Responses paths onto live baseUrl", () => {
+  test("rewriteTargetUrl normalizes OpenAI/Anthropic/Responses/Audio paths onto live baseUrl", () => {
     expect(_internal.rewriteTargetUrl("http://127.0.0.1:1/v1/chat/completions", "http://127.0.0.1:54321")).toBe(
       "http://127.0.0.1:54321/v1/chat/completions",
     );
@@ -194,10 +176,11 @@ describe("magpie-plugin-tensamo", () => {
     ).toBe("http://127.0.0.1:54321/v1/audio/transcriptions");
   });
 
-  test("loader fetch returns 503 when stopped, rewrites URL and injects Bearer token when live, and supports usage/unload", async () => {
+  test("loader fetch routes requests, usage tracks multiple loaded models, and unload frees all", async () => {
     const reportedLoads = [];
     const seen = [];
-    let modelState = "ready";
+    let gemmaState = "ready";
+    let asrState = "ready";
 
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -211,9 +194,12 @@ describe("magpie-plugin-tensamo", () => {
           xApiKey: req.headers.get("x-api-key"),
         });
         if (url.pathname === "/v1/runtime/status") {
+          const loadedCount = (gemmaState === "ready" ? 1 : 0) + (asrState === "ready" ? 1 : 0);
           return Response.json({
-            loadedModels: modelState === "ready" ? 1 : 0,
-            deviceAllocatedBytes: modelState === "ready" ? 6_200_000_000 : 0,
+            loadedModels: loadedCount,
+            deviceAllocatedBytes:
+              (gemmaState === "ready" ? 6_200_000_000 : 0) +
+              (asrState === "ready" ? 1_200_000_000 : 0),
             memoryBudgetBytes: 31_000_000_000,
           });
         }
@@ -222,16 +208,23 @@ describe("magpie-plugin-tensamo", () => {
             models: [
               {
                 descriptor: { id: "unsloth/gemma-4-E4B-it-UD-MLX-4bit" },
-                state: modelState,
-                allocatedBytes: modelState === "ready" ? 6_200_000_000 : 0,
-                activeLeases: 1,
+                state: gemmaState,
+                allocatedBytes: gemmaState === "ready" ? 6_200_000_000 : 0,
+                activeLeases: gemmaState === "ready" ? 1 : 0,
+              },
+              {
+                descriptor: { id: "CohereLabs/cohere-transcribe-2.0-nano" },
+                state: asrState,
+                allocatedBytes: asrState === "ready" ? 1_200_000_000 : 0,
+                activeLeases: 0,
               },
             ],
           });
         }
         if (url.pathname === "/v1/runtime/models/unload" && req.method === "POST") {
-          modelState = "unloaded";
-          return Response.json({ unloadedCount: 1 });
+          gemmaState = "unloaded";
+          asrState = "unloaded";
+          return Response.json({ unloadedCount: 2 });
         }
         return Response.json({ ok: true, path: url.pathname });
       },
@@ -258,21 +251,32 @@ describe("magpie-plugin-tensamo", () => {
       expect(stoppedUsage.plan).toBe("Stopped");
       expect(stoppedUsage.actions.map((a) => a.id)).toEqual(["open-tensamo"]);
 
-      // Live
+      // Live with 2 models
       writeRuntime({
-        version: 1,
+        version: 2,
         status: "ready",
         engine: "tensa",
         enginePid: process.pid,
         baseUrl: `http://127.0.0.1:${server.port}`,
         token: "sk-secret-token",
-        model: {
-          id: "unsloth/gemma-4-E4B-it-UD-MLX-4bit",
-          name: "gemma-4-E4B-it",
-          context: 131072,
-          hasVision: true,
-          reasoning: false,
-        },
+        models: [
+          {
+            id: "unsloth/gemma-4-E4B-it-UD-MLX-4bit",
+            name: "gemma-4-E4B-it",
+            capability: "chat",
+            context: 131072,
+            hasVision: true,
+            reasoning: false,
+          },
+          {
+            id: "CohereLabs/cohere-transcribe-2.0-nano",
+            name: "Cohere Transcribe 2.0 Nano",
+            capability: "asr",
+            context: 4096,
+            hasVision: false,
+            reasoning: false,
+          },
+        ],
       });
 
       const chatRes = await loader.fetch("http://127.0.0.1:1/v1/chat/completions", {
@@ -309,20 +313,27 @@ describe("magpie-plugin-tensamo", () => {
 
       const usage = await plugin.auth.usage();
       expect(usage.plan).toBe("Tensa");
-      expect(usage.user).toBe("gemma-4-E4B-it");
-      expect(usage.windows[0].used).toBe(20);
-      expect(usage.windows[0].display).toBe("6.20 GB / 31.0 GB");
+      expect(usage.user).toBe("2 loaded · 2 local");
+      expect(usage.windows[0].used).toBe(24);
+      expect(usage.windows[0].display).toBe("7.40 GB / 31.0 GB");
       expect(usage.actions.map((a) => a.id)).toEqual(["unload-gpu", "open-tensamo"]);
       expect(reportedLoads).toEqual([
         {
           provider: "tensamo",
-          loads: { "unsloth/gemma-4-E4B-it-UD-MLX-4bit": 100 },
+          loads: {
+            "unsloth/gemma-4-E4B-it-UD-MLX-4bit": 100,
+            "CohereLabs/cohere-transcribe-2.0-nano": 0,
+          },
         },
       ]);
 
       const unloadRes = await plugin.auth.action(null, null, { id: "unload-gpu" });
       expect(unloadRes.message).toBe("GPU memory unloaded.");
-      expect(modelState).toBe("unloaded");
+      expect(gemmaState).toBe("unloaded");
+      expect(asrState).toBe("unloaded");
+
+      const standbyUsage = await plugin.auth.usage();
+      expect(standbyUsage.windows[0].display).toBe("0 GB · Standby (2 available)");
     } finally {
       server.stop(true);
     }

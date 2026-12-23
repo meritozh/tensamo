@@ -26,7 +26,6 @@ import {
   isAsrModel,
   mergeLocalAndCatalog,
   normalizeCustomModelId,
-  type EngineId,
   type ModelDescriptor,
 } from "../engines/catalog";
 import {
@@ -62,11 +61,17 @@ export type DerivedPhase =
   | "stopping"
   | "error";
 
+export interface LoadedModelStatus {
+  id: string;
+  state: "ready" | "loading" | "unloaded";
+  allocatedBytes: number;
+  activeLeases: number;
+  ttlRemainingSeconds: number | null;
+}
+
 export interface LiveMetrics {
   memoryUsedBytes: number;
   memoryBudgetBytes: number;
-  diskUsedBytes: number;
-  diskLimitBytes: number;
   released: boolean;
   restoring: boolean;
   ttlRemainingSeconds: number | null;
@@ -105,7 +110,6 @@ const DEFAULT_HW: HardwareProfile = {
   recommendedWorkingSetBytes: 36.5 * 1024 * 1024 * 1024,
   bandwidthGbps: 546,
   macosVersion: "27.2.1",
-  splashSupported: true,
   tensaSupported: true,
   hasAne: true,
   hasInt8Activations: false,
@@ -116,10 +120,6 @@ const DEFAULT_AVAIL: EngineAvailability = {
   tensaPath: "",
   tensaVersion: "0.1.0",
   tensaNote: "",
-  splashReady: false,
-  splashPath: "",
-  splashVersion: "1.8.2",
-  splashNote: "",
 };
 
 const DEFAULT_MAGPIE: MagpieStatus = {
@@ -139,8 +139,6 @@ const DEFAULT_MAGPIE: MagpieStatus = {
 const EMPTY_METRICS: LiveMetrics = {
   memoryUsedBytes: 0,
   memoryBudgetBytes: 0,
-  diskUsedBytes: 0,
-  diskLimitBytes: 0,
   released: false,
   restoring: false,
   ttlRemainingSeconds: null,
@@ -169,13 +167,13 @@ const customModelIdsSig = signal<string[]>([]);
 const modelsSig = signal<ModelDescriptor[]>(CURATED_MODELS);
 let cachedLocalModels: LocalModelInfo[] = [];
 
-// User settings (zero external ports, zero LAN bind, zero Keychain secrets!)
-const engineSig = signal<EngineId>("splash");
+// User settings (Tensa-only resident daemon, zero external ports, zero Keychain)
+const autoStartSig = signal<boolean>(true);
 const magpieAutoSyncSig = signal<boolean>(true);
 const selectedModelIdSig = signal<string>(CURATED_MODELS[0].id);
 const goalSig = signal<WorkloadGoal>("solo");
 const tuningSig = signal<TuningConfig>(
-  defaultTuningForHardware(DEFAULT_HW, "splash", CURATED_MODELS[0], "solo"),
+  defaultTuningForHardware(DEFAULT_HW, CURATED_MODELS[0], "solo"),
 );
 const lazyLoadSig = signal<boolean>(true);
 const autoUnloadSig = signal<boolean>(true);
@@ -190,8 +188,9 @@ const settingsDirtySig = signal<boolean>(false);
 // Runtime & telemetry
 const supervisorSig = signal<SupervisorSnapshot>({
   phase: "stopped",
-  engine: "splash",
+  engine: "tensa",
   modelId: "",
+  registeredModels: [],
   internalPort: 0,
   pid: 0,
   loadStage: "",
@@ -203,6 +202,7 @@ const supervisorSig = signal<SupervisorSnapshot>({
   magpieModelSlug: "",
   magpieError: "",
 });
+const runtimeModelsSig = signal<LoadedModelStatus[]>([]);
 const metricsSig = signal<LiveMetrics>(EMPTY_METRICS);
 const logsSig = signal<string[]>([]);
 const noticeSig = signal<string>("");
@@ -255,8 +255,10 @@ export const engineAvailability = () => availabilitySig();
 export const magpieStatus = () => magpieSig();
 export const magpieBusy = () => magpieBusySig();
 export const models = () => modelsSig();
+export const runtimeModels = () => runtimeModelsSig();
 
-export const activeEngine = () => engineSig();
+export const activeEngine = () => "tensa" as const;
+export const autoStartEnabled = () => autoStartSig();
 export const magpieAutoSync = () => magpieAutoSyncSig();
 export const selectedModelId = () => selectedModelIdSig();
 export const workloadGoal = () => goalSig();
@@ -287,20 +289,35 @@ export const downloadingUpdate = () => downloadingUpdateSig();
 export const updateDownloadPct = () => updateDownloadPctSig();
 export const updateInstallQueued = () => updateInstallQueuedSig();
 
+export const localRunnableModels = computed<ModelDescriptor[]>(() =>
+  modelsSig().filter((m) => m.isLocal && m.supportedEngines.includes("tensa")),
+);
+
+export const availableLocalModelCount = computed<number>(() => {
+  const sup = supervisorSig();
+  if (sup.phase === "ready" && sup.registeredModels.length > 0) {
+    return sup.registeredModels.length;
+  }
+  return localRunnableModels().length;
+});
+
+export const loadedRuntimeModels = computed<LoadedModelStatus[]>(() =>
+  runtimeModelsSig().filter((m) => m.state === "ready" || m.state === "loading"),
+);
+
 export const selectedModel = computed<ModelDescriptor>(() => {
   const list = modelsSig();
   const id = selectedModelIdSig();
   return list.find((m) => m.id === id) ?? list[0] ?? CURATED_MODELS[0];
 });
 
+export const selectedModelRuntimeState = computed<LoadedModelStatus | null>(() => {
+  const id = selectedModel().id;
+  return runtimeModelsSig().find((m) => m.id === id) ?? null;
+});
+
 export const recommendation = computed<RecommendationReport>(() =>
-  recommendForHardware(
-    hardwareSig(),
-    engineSig(),
-    selectedModel(),
-    goalSig(),
-    tuningSig(),
-  ),
+  recommendForHardware(hardwareSig(), selectedModel(), goalSig(), tuningSig()),
 );
 
 export const derivedPhase = computed<DerivedPhase>(() => {
@@ -322,11 +339,7 @@ export const isServerRunning = computed<boolean>(() => {
 });
 
 /** Model identifier exposed through Magpie's unified gateway (`tensamo/<model>`). */
-export const magpieModelSlug = computed<string>(() => {
-  const sup = supervisorSig();
-  if (sup.magpieModelSlug) return sup.magpieModelSlug;
-  return `tensamo/${selectedModel().id}`;
-});
+export const magpieModelSlug = computed<string>(() => `tensamo/${selectedModel().id}`);
 
 export const currentModelBenchmarks = computed<BenchmarkMeasurement[]>(() => {
   const id = selectedModelIdSig();
@@ -393,13 +406,6 @@ export function initStore() {
   }, 1000);
 }
 
-function pickCompatibleEngine(model: ModelDescriptor, preferred: EngineId): EngineId {
-  if (model.supportedEngines.length === 0 || model.supportedEngines.includes(preferred)) {
-    return preferred;
-  }
-  return model.supportedEngines[0];
-}
-
 export function refreshHardwareAndModels() {
   try {
     hardwareSig.set(Hardware.probe());
@@ -419,21 +425,17 @@ export function refreshHardwareAndModels() {
     const merged = mergeLocalAndCatalog(local, customModelIdsSig());
     modelsSig.set(merged);
     if (!hasLoadedPersisted) {
-      const preferredLocal = merged.find((m) => m.isLocal && m.supportedEngines.length > 0);
+      const preferredLocal = merged.find((m) => m.isLocal && m.supportedEngines.includes("tensa"));
       if (preferredLocal) {
         selectedModelIdSig.set(preferredLocal.id);
-        const aligned = pickCompatibleEngine(preferredLocal, engineSig());
-        if (aligned !== engineSig()) engineSig.set(aligned);
-        tuningSig.set(
-          defaultTuningForHardware(hardwareSig(), engineSig(), preferredLocal, goalSig()),
-        );
+        tuningSig.set(defaultTuningForHardware(hardwareSig(), preferredLocal, goalSig()));
       } else if (!merged.some((m) => m.id === selectedModelIdSig())) {
         const preferred = merged.find((m) => m.id.includes("Qwen4")) ?? merged[0];
         if (preferred) selectedModelIdSig.set(preferred.id);
       }
     } else if (!merged.some((m) => m.id === selectedModelIdSig())) {
       const preferred =
-        merged.find((m) => m.isLocal && m.supportedEngines.length > 0) ??
+        merged.find((m) => m.isLocal && m.supportedEngines.includes("tensa")) ??
         merged.find((m) => m.id.includes("Qwen4")) ??
         merged[0];
       if (preferred) selectedModelIdSig.set(preferred.id);
@@ -445,15 +447,12 @@ export function refreshHardwareAndModels() {
 }
 
 async function loadPersistedState() {
-  let hasSavedEngine = false;
-  let wasLegacySimulated = false;
   let needsPersistMigration = false;
   try {
     const raw = await Storage.getItem(STORAGE_KEY);
     if (raw) {
       const saved = JSON.parse(raw) as Partial<{
-        engine: EngineId;
-        simulated: boolean;
+        autoStart: boolean;
         magpieAutoSync: boolean;
         modelId: string;
         customModels: string[];
@@ -470,13 +469,8 @@ async function loadPersistedState() {
         theme: ThemeSetting;
         locale: LocaleSetting;
       }>;
-      if (saved.engine === "tensa" || saved.engine === "splash") {
-        engineSig.set(saved.engine);
-        hasSavedEngine = true;
-      }
-      if (typeof saved.simulated === "boolean") {
-        if (saved.simulated) wasLegacySimulated = true;
-        needsPersistMigration = true;
+      if (typeof saved.autoStart === "boolean") {
+        autoStartSig.set(saved.autoStart);
       }
       if (typeof saved.magpieAutoSync === "boolean") {
         magpieAutoSyncSig.set(saved.magpieAutoSync);
@@ -493,7 +487,20 @@ async function loadPersistedState() {
         selectedModelIdSig.set(saved.modelId);
       }
       if (saved.goal) goalSig.set(saved.goal);
-      if (saved.tuning) tuningSig.set({ ...tuningSig(), ...saved.tuning });
+      if (saved.tuning) {
+        const defaults = defaultTuningForHardware(hardwareSig(), selectedModel(), goalSig());
+        tuningSig.set({
+          maxContext: saved.tuning.maxContext ?? defaults.maxContext,
+          noVision: saved.tuning.noVision ?? defaults.noVision,
+          maxConcurrency: saved.tuning.maxConcurrency ?? defaults.maxConcurrency,
+          memoryBudgetGib: saved.tuning.memoryBudgetGib ?? defaults.memoryBudgetGib,
+          tensaProfile: saved.tuning.tensaProfile ?? defaults.tensaProfile,
+          tensaMtp: saved.tuning.tensaMtp ?? defaults.tensaMtp,
+          tensaMtpDepth: saved.tuning.tensaMtpDepth ?? defaults.tensaMtpDepth,
+          tensaDenseBits: saved.tuning.tensaDenseBits ?? defaults.tensaDenseBits,
+          tensaPleResident: saved.tuning.tensaPleResident ?? defaults.tensaPleResident,
+        });
+      }
       if ((saved.tuningSchemaVersion ?? 1) < 3 && hardwareSig().totalMemoryBytes / 1e9 < 64) {
         const cur = tuningSig();
         const patch: Partial<TuningConfig> = {};
@@ -542,30 +549,6 @@ async function loadPersistedState() {
   } catch {}
 
   hasLoadedPersisted = true;
-  const avail = availabilitySig();
-  let model = selectedModel();
-  if (wasLegacySimulated && !model.isLocal) {
-    const localModel = modelsSig().find((m) => m.isLocal && m.supportedEngines.length > 0);
-    if (localModel) {
-      selectedModelIdSig.set(localModel.id);
-      model = localModel;
-      const aligned = pickCompatibleEngine(model, engineSig());
-      engineSig.set(aligned);
-      tuningSig.set(defaultTuningForHardware(hardwareSig(), aligned, model, goalSig()));
-    }
-  }
-  if (!hasSavedEngine) {
-    if (engineSig() === "splash" && !avail.splashReady && avail.tensaReady) {
-      engineSig.set("tensa");
-    } else if (engineSig() === "tensa" && !avail.tensaReady && avail.splashReady) {
-      engineSig.set("splash");
-    }
-  }
-  const alignedEngine = pickCompatibleEngine(model, engineSig());
-  if (alignedEngine !== engineSig()) {
-    engineSig.set(alignedEngine);
-    tuningSig.set(defaultTuningForHardware(hardwareSig(), alignedEngine, model, goalSig()));
-  }
   if (needsPersistMigration) {
     persistSettings();
   }
@@ -575,21 +558,34 @@ async function loadPersistedState() {
     if (rawBench) {
       const list = JSON.parse(rawBench) as BenchmarkMeasurement[];
       if (Array.isArray(list)) {
-        benchSig.update((b) => ({ ...b, results: list }));
+        benchSig.update((b) => ({
+          ...b,
+          results: list.filter((r) => r.engine === "tensa"),
+        }));
       }
     }
   } catch {}
+
+  // Resident mode: automatically start Tensa in 0 GB standby when local runnable models exist.
+  if (
+    autoStartSig() &&
+    availabilitySig().tensaReady &&
+    localRunnableModels().length > 0 &&
+    supervisorSig().phase === "stopped"
+  ) {
+    startServer(undefined, undefined, true);
+  }
 }
 
 function persistSettings() {
   const payload = {
-    engine: engineSig(),
+    autoStart: autoStartSig(),
     magpieAutoSync: magpieAutoSyncSig(),
     modelId: selectedModelIdSig(),
     customModels: customModelIdsSig(),
     goal: goalSig(),
     tuning: tuningSig(),
-    tuningSchemaVersion: 3,
+    tuningSchemaVersion: 4,
     lazyLoad: lazyLoadSig(),
     autoUnload: autoUnloadSig(),
     ttlSeconds: ttlSecondsSig(),
@@ -607,15 +603,8 @@ function persistBenchmarks(results: BenchmarkMeasurement[]) {
 }
 
 // --- Settings mutators ---
-export function selectEngine(next: EngineId) {
-  if (engineSig() === next) return;
-  if (isServerRunning()) {
-    stopServer(false);
-  }
-  animateLayout();
-  engineSig.set(next);
-  tuningSig.set(defaultTuningForHardware(hardwareSig(), next, selectedModel(), goalSig()));
-  settingsDirtySig.set(false);
+export function setAutoStartEnabled(enabled: boolean) {
+  autoStartSig.set(enabled);
   persistSettings();
 }
 
@@ -628,13 +617,10 @@ export function setMagpieAutoSync(enabled: boolean) {
 export function selectModel(modelId: string) {
   selectedModelIdSig.set(modelId);
   const m = selectedModel();
-  const aligned = pickCompatibleEngine(m, engineSig());
-  if (aligned !== engineSig()) {
-    engineSig.set(aligned);
-  }
-  tuningSig.set(defaultTuningForHardware(hardwareSig(), engineSig(), m, goalSig()));
+  tuningSig.set(defaultTuningForHardware(hardwareSig(), m, goalSig()));
   persistSettings();
-  if (isServerRunning()) {
+  // In multi-model daemon mode, switching between already-registered local models does NOT restart the daemon.
+  if (isServerRunning() && !supervisorSig().registeredModels.includes(modelId) && m.isLocal) {
     void restartServer();
   }
 }
@@ -656,11 +642,7 @@ export function useCustomModel(rawInput: string, startImmediately = false): bool
   selectedModelIdSig.set(id);
 
   const m = selectedModel();
-  const aligned = pickCompatibleEngine(m, engineSig());
-  if (aligned !== engineSig()) {
-    engineSig.set(aligned);
-  }
-  tuningSig.set(defaultTuningForHardware(hardwareSig(), engineSig(), m, goalSig()));
+  tuningSig.set(defaultTuningForHardware(hardwareSig(), m, goalSig()));
 
   if (!m.isLocal && offlineSig()) {
     offlineSig.set(false);
@@ -681,15 +663,13 @@ export function useCustomModel(rawInput: string, startImmediately = false): bool
   if (startImmediately) {
     if (isServerRunning()) void restartServer();
     else startServer();
-  } else if (isServerRunning()) {
-    void restartServer();
   }
   return true;
 }
 
 export function setWorkloadGoal(goal: WorkloadGoal) {
   goalSig.set(goal);
-  tuningSig.set(defaultTuningForHardware(hardwareSig(), engineSig(), selectedModel(), goal));
+  tuningSig.set(defaultTuningForHardware(hardwareSig(), selectedModel(), goal));
   if (isServerRunning()) settingsDirtySig.set(true);
   persistSettings();
 }
@@ -705,11 +685,7 @@ export function updateTuning(patch: Partial<TuningConfig>) {
 
 export function applyRecommendedConfig() {
   const rec = recommendation();
-  if (rec.winner !== engineSig()) {
-    engineSig.set(rec.winner);
-  }
-  const best = rec.winner === "tensa" ? rec.tensa.tuning : rec.splash.tuning;
-  tuningSig.set({ ...best });
+  tuningSig.set({ ...rec.tensa.tuning });
   persistSettings();
   showNotice(t("noticeAppliedRec"));
   if (isServerRunning()) {
@@ -720,7 +696,6 @@ export function applyRecommendedConfig() {
 export function applyBestMeasuredConfig() {
   const best = currentModelBenchmarks()[0];
   if (!best) return;
-  engineSig.set(best.engine);
   tuningSig.set({ ...best.tuning });
   persistSettings();
   showNotice(t("noticeAppliedBest", { decode: best.decodeTps.toFixed(1) }));
@@ -863,13 +838,11 @@ export function startServer(
 ): boolean {
   const model = selectedModel();
   const tuning = overrideTuning ?? tuningSig();
-  const eng = engineSig();
   const lazy = lazyLoadOverride ?? lazyLoadSig();
   const effectiveContext = recommendation().active.memory.effectiveContext;
 
   try {
     const snap = Engines.start({
-      engine: eng,
       syncMagpie: syncOverride ?? magpieAutoSyncSig(),
       modelId: model.id,
       modelName: model.name,
@@ -892,18 +865,9 @@ export function startServer(
       tensaMtpDepth: tuning.tensaMtpDepth,
       tensaDenseBits: tuning.tensaDenseBits,
       tensaPleResident: tuning.tensaPleResident,
-
-      splashKvFormat: tuning.splashKvFormat,
-      splashStateFormat: tuning.splashStateFormat,
-      splashWeights: tuning.splashWeights,
-      splashPleMemory: tuning.splashPleMemory,
-      splashPleFileCache: tuning.splashPleFileCache,
-      splashExpertMemory: tuning.splashExpertMemory,
-      splashDisableAne: tuning.splashDisableAne,
-      splashPersistentCache: tuning.splashPersistentCache,
-      splashGpuShare: tuning.splashGpuShare,
     });
     supervisorSig.set(snap);
+    runtimeModelsSig.set([]);
     lastActivityAtMs = Date.now();
     metricsSig.set({
       ...EMPTY_METRICS,
@@ -929,6 +893,7 @@ export function stopServer(force = false) {
   try {
     const snap = Engines.stop(force);
     supervisorSig.set(snap);
+    runtimeModelsSig.set([]);
     metricsSig.set(EMPTY_METRICS);
     lastCompletedCount = 0;
     lastObservedDecodeTps = 0;
@@ -947,6 +912,7 @@ export function shutdownForQuit(timeoutMs = 1500) {
     const snap = Engines.shutdown(timeoutMs);
     supervisorSig.set(snap);
   } catch {}
+  runtimeModelsSig.set([]);
   metricsSig.set(EMPTY_METRICS);
   lastCompletedCount = 0;
   lastObservedDecodeTps = 0;
@@ -962,16 +928,11 @@ export async function restartServer(overrideTuning?: TuningConfig, syncOverride?
 }
 
 export async function unloadWeights() {
-  const sup = supervisorSig();
-  const url =
-    sup.engine === "tensa"
-      ? `${internalBaseUrl()}/v1/runtime/models/unload`
-      : `${internalBaseUrl()}/v1/memory/release`;
   try {
-    const res = await fetch(url, {
+    const res = await fetch(`${internalBaseUrl()}/v1/runtime/models/unload`, {
       method: "POST",
       headers: internalHeaders(true),
-      body: sup.engine === "tensa" ? JSON.stringify({ all: true }) : "{}",
+      body: JSON.stringify({ all: true }),
     });
     if (!res.ok) {
       const body = await res.text().catch(() => "");
@@ -983,29 +944,37 @@ export async function unloadWeights() {
   }
 }
 
-export async function loadWeights() {
-  const sup = supervisorSig();
+export async function unloadModel(modelId: string) {
+  try {
+    const res = await fetch(`${internalBaseUrl()}/v1/runtime/models/unload`, {
+      method: "POST",
+      headers: internalHeaders(true),
+      body: JSON.stringify({ modelId }),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      showNotice(`Unload failed: HTTP ${res.status}${body ? ` · ${body.slice(0, 120)}` : ""}`);
+    }
+    await pollTick();
+  } catch (e) {
+    showNotice(String(e));
+  }
+}
+
+export async function loadWeights(targetModelId?: string) {
+  const modelId = targetModelId ?? selectedModel().id;
   const ttl = effectiveTtlSeconds();
   metricsSig.update((m) => ({ ...m, restoring: true }));
   try {
-    let res: Response;
-    if (sup.engine === "tensa") {
-      res = await fetch(`${internalBaseUrl()}/v1/runtime/models/load`, {
-        method: "POST",
-        headers: internalHeaders(true),
-        body: JSON.stringify({
-          modelId: sup.modelId,
-          pin: ttl === 0,
-          ...(ttl > 0 ? { keepAliveS: ttl } : {}),
-        }),
-      });
-    } else {
-      res = await fetch(`${internalBaseUrl()}/v1/completions`, {
-        method: "POST",
-        headers: internalHeaders(true),
-        body: JSON.stringify({ model: sup.modelId, prompt: "a", max_tokens: 1 }),
-      });
-    }
+    const res = await fetch(`${internalBaseUrl()}/v1/runtime/models/load`, {
+      method: "POST",
+      headers: internalHeaders(true),
+      body: JSON.stringify({
+        modelId,
+        pin: ttl === 0,
+        ...(ttl > 0 ? { keepAliveS: ttl } : {}),
+      }),
+    });
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       const msg = `Load failed: HTTP ${res.status}${body ? ` · ${body.slice(0, 120)}` : ""}`;
@@ -1055,8 +1024,8 @@ function buildAsrProbeMultipart(modelId: string): { contentType: string; body: U
   writeStr(8, "WAVE");
   writeStr(12, "fmt ");
   view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // mono
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
@@ -1080,14 +1049,14 @@ function buildAsrProbeMultipart(modelId: string): { contentType: string; body: U
 
 // --- Quick test prompt & Benchmarks (Measure + Auto-Tune) ---
 export async function sendTestPrompt() {
-  if (!isServerRunning()) {
+  const model = selectedModel();
+  if (!isServerRunning() || !supervisorSig().registeredModels.includes(model.id)) {
     const ok = startServer();
     if (!ok) return;
     await waitUntilReady(120_000);
   }
   try {
     const started = Date.now();
-    const model = selectedModel();
     if (isAsrModel(model)) {
       const { contentType, body } = buildAsrProbeMultipart(model.id);
       const headers = internalHeaders(false);
@@ -1158,7 +1127,6 @@ export async function sendTestPrompt() {
 
 export async function runMeasureBenchmark() {
   if (benchSig().running) return;
-  const eng = engineSig();
   const model = selectedModel();
   const tuning = { ...tuningSig() };
 
@@ -1167,18 +1135,19 @@ export async function runMeasureBenchmark() {
     running: true,
     step: 1,
     total: 1,
-    currentLabel: `${eng.toUpperCase()} · ${recommendation().active.summaryPills.slice(0, 2).join(" ")}`,
+    currentLabel: `TENSA · ${recommendation().active.summaryPills.slice(0, 2).join(" ")}`,
     error: "",
   }));
 
   try {
-    if (!isServerRunning()) {
+    if (!isServerRunning() || !supervisorSig().registeredModels.includes(model.id)) {
       const ok = startServer(tuning, undefined, false);
       if (!ok) throw new Error("Failed to start engine");
     }
     await waitUntilReady(180_000);
-    if (metricsSig().released) {
-      await loadWeights();
+    const modelState = runtimeModelsSig().find((item) => item.id === model.id);
+    if (!modelState || modelState.state !== "ready") {
+      await loadWeights(model.id);
     }
 
     const token = Engines.internalToken() || null;
@@ -1195,9 +1164,9 @@ export async function runMeasureBenchmark() {
     const memBytes =
       metricsSig().memoryUsedBytes || recommendation().active.memory.totalBytes;
     const measurement: BenchmarkMeasurement = {
-      id: `${eng}-${Date.now()}`,
+      id: `tensa-${Date.now()}`,
       label: recommendation().active.summaryPills.slice(0, 3).join(" · "),
-      engine: eng,
+      engine: "tensa",
       modelId: model.id,
       tuning,
       decodeTps: res.decodeTps,
@@ -1226,12 +1195,11 @@ export async function runMeasureBenchmark() {
 
 export async function runAutoTuneSweep() {
   if (benchSig().running) return;
-  const eng = engineSig();
   const model = selectedModel();
   const hw = hardwareSig();
   const wasRunning = isServerRunning();
   const prevTuning = { ...tuningSig() };
-  const candidates = buildAutoTuneCandidates(hw, eng, model, prevTuning);
+  const candidates = buildAutoTuneCandidates(hw, model, prevTuning);
 
   benchSig.update((b) => ({
     ...b,
@@ -1254,8 +1222,6 @@ export async function runAutoTuneSweep() {
     }));
 
     try {
-      // Synchronously stop the previous engine so GPU memory is fully reclaimed before spawning the next.
-      // Pause Magpie updates during intermediate probes; preload weights so cold load time doesn't skew scores.
       shutdownForQuit(2000);
       await delay(60);
       const ok = startServer(cand.tuning, false, false);
@@ -1278,7 +1244,7 @@ export async function runAutoTuneSweep() {
       measured.push({
         id: `${cand.id}-${Date.now()}`,
         label: cand.label,
-        engine: eng,
+        engine: "tensa",
         modelId: model.id,
         tuning: cand.tuning,
         decodeTps: res.decodeTps,
@@ -1297,7 +1263,7 @@ export async function runAutoTuneSweep() {
   if (measured.length > 0) {
     measured.sort((a, b) => b.score - a.score);
     benchSig.update((b) => {
-      const others = b.results.filter((r) => r.modelId !== model.id || r.engine !== eng);
+      const others = b.results.filter((r) => r.modelId !== model.id);
       const next = [...measured, ...others].slice(0, 24);
       persistBenchmarks(next);
       return { ...b, running: false, currentLabel: "", results: next };
@@ -1342,7 +1308,6 @@ async function pollTick() {
   } catch {
     return;
   }
-  // Refresh Magpie status every 5 seconds to keep gateway status accurate without overhead
   if (tickCount % 5 === 0) {
     try {
       magpieSig.set(Magpie.status());
@@ -1357,194 +1322,142 @@ async function pollTick() {
   const headers = internalHeaders(false);
 
   try {
-    if (sup.engine === "tensa") {
-      const [rtRes, modelsRes, mRes] = await Promise.all([
-        fetch(`${base}/v1/runtime/status`, { headers }),
-        fetch(`${base}/v1/runtime/models`, { headers }),
-        fetch(`${base}/metrics`, { headers }),
-      ]);
-      const rt = rtRes.ok
-        ? ((await rtRes.json()) as {
-            deviceAllocatedBytes?: number;
-            trackedModelBytes?: number;
-            memoryBudgetBytes?: number;
-            loadedModels?: number;
-            device_allocated_bytes?: number;
-            memory_budget_bytes?: number;
-            loaded_models?: number;
-            restoring?: boolean;
-          })
-        : {};
-      const modelsBody = modelsRes.ok
-        ? ((await modelsRes.json()) as {
-            models?: Array<{
-              descriptor?: { id?: string };
-              state?: string;
-              allocatedBytes?: number;
-              activeLeases?: number;
-              keepAliveS?: number | null;
-              idleSeconds?: number | null;
-            }>;
-          })
-        : {};
-      const modelList = modelsBody.models ?? [];
-      const model =
-        modelList.find((item) => item.descriptor?.id === sup.modelId) ?? modelList[0];
-      const prom = mRes.ok ? parsePrometheus(await mRes.text()) : {};
-      const loadedCount =
-        rt.loadedModels ?? rt.loaded_models ?? (model?.state === "ready" ? 1 : 0);
-      const restoring = model?.state === "loading" || Boolean(rt.restoring);
-      const released = model ? model.state === "unloaded" : loadedCount === 0;
-      if (!released && !restoring && (lastLoadError || supervisorSig().lastError)) {
-        lastLoadError = "";
-        supervisorSig.update((s) => (s.lastError ? { ...s, lastError: "" } : s));
-      }
-      const active = Math.max(
-        prom.qwen4_in_flight_requests ?? 0,
-        prom.gemma4_in_flight_requests ?? 0,
-        model?.activeLeases ?? 0,
-      );
-      const completed =
-        (prom.qwen4_requests_total ?? 0) + (prom.gemma4_requests_total ?? 0);
-      const streamingDecode =
-        positiveOrZero(prom.gemma4_live_decode_tok_per_sec) ||
-        positiveOrZero(prom.qwen4_live_decode_tok_per_sec);
-      const recentDecode =
-        positiveOrZero(prom.gemma4_last_decode_tok_per_sec) ||
-        positiveOrZero(prom.qwen4_last_decode_tok_per_sec) ||
-        positiveOrZero(prom.gemma4_decode_tok_per_sec) ||
-        positiveOrZero(prom.qwen4_decode_tok_per_sec);
-      const liveDecode =
-        (active > 0 ? streamingDecode : 0) ||
-        recentDecode ||
-        lastObservedDecodeTps;
-      const prefill =
-        positiveOrZero(prom.gemma4_prefill_tok_per_sec) ||
-        positiveOrZero(prom.qwen4_prefill_tok_per_sec);
-      const lastTtftSecs =
-        positiveOrZero(prom.gemma4_last_ttft_seconds) ||
-        positiveOrZero(prom.qwen4_last_ttft_seconds);
-      const ttftSum =
-        (prom.qwen4_ttft_seconds_total ?? 0) + (prom.gemma4_ttft_seconds_total ?? 0);
-      const ttftMs =
-        lastTtftSecs > 0
-          ? lastTtftSecs * 1000
-          : ttftSum > 0 && completed > 0
-            ? (ttftSum / completed) * 1000
-            : lastObservedTtftMs;
-      const reportedTtl =
-        !released &&
-        typeof model?.keepAliveS === "number" &&
-        model.keepAliveS > 0 &&
-        model.keepAliveS < 1_000_000_000 &&
-        typeof model?.idleSeconds === "number"
-          ? Math.max(0, model.keepAliveS - model.idleSeconds)
-          : undefined;
+    const [rtRes, modelsRes, mRes] = await Promise.all([
+      fetch(`${base}/v1/runtime/status`, { headers }),
+      fetch(`${base}/v1/runtime/models`, { headers }),
+      fetch(`${base}/metrics`, { headers }),
+    ]);
+    const rt = rtRes.ok
+      ? ((await rtRes.json()) as {
+          deviceAllocatedBytes?: number;
+          trackedModelBytes?: number;
+          memoryBudgetBytes?: number;
+          loadedModels?: number;
+          device_allocated_bytes?: number;
+          memory_budget_bytes?: number;
+          loaded_models?: number;
+          restoring?: boolean;
+        })
+      : {};
+    const modelsBody = modelsRes.ok
+      ? ((await modelsRes.json()) as {
+          models?: Array<{
+            descriptor?: { id?: string };
+            state?: string;
+            allocatedBytes?: number;
+            activeLeases?: number;
+            keepAliveS?: number | null;
+            idleSeconds?: number | null;
+          }>;
+        })
+      : {};
+    const rawList = modelsBody.models ?? [];
+    const parsedModels: LoadedModelStatus[] = rawList
+      .filter((item) => Boolean(item.descriptor?.id))
+      .map((item) => {
+        const state: LoadedModelStatus["state"] =
+          item.state === "ready"
+            ? "ready"
+            : item.state === "loading"
+              ? "loading"
+              : "unloaded";
+        const ttlRem =
+          state === "ready" &&
+          typeof item.keepAliveS === "number" &&
+          item.keepAliveS > 0 &&
+          item.keepAliveS < 1_000_000_000 &&
+          typeof item.idleSeconds === "number"
+            ? Math.max(0, Math.floor(item.keepAliveS - item.idleSeconds))
+            : null;
+        return {
+          id: item.descriptor!.id!,
+          state,
+          allocatedBytes: Number(item.allocatedBytes ?? 0),
+          activeLeases: Number(item.activeLeases ?? 0),
+          ttlRemainingSeconds: ttlRem,
+        };
+      });
+    runtimeModelsSig.set(parsedModels);
 
-      updateMetricsSample(
-        {
-          memoryUsedBytes: released
-            ? 0
-            : (rt.deviceAllocatedBytes ??
-              rt.device_allocated_bytes ??
-              model?.allocatedBytes ??
-              rt.trackedModelBytes ??
-              prom.qwen4_active_gpu_bytes ??
-              prom.gemma4_active_gpu_bytes ??
-              0),
-          memoryBudgetBytes:
-            rt.memoryBudgetBytes ??
-            rt.memory_budget_bytes ??
-            hardwareSig().recommendedWorkingSetBytes,
-          diskUsedBytes: 0,
-          diskLimitBytes: 0,
-          released,
-          restoring,
-          ttlRemainingSeconds: computeTtlRemaining(
-            reportedTtl,
-            released,
-            active,
-            completed,
-          ),
-          activeRequests: active,
-          queuedRequests: 0,
-          completedRequests: completed,
-          liveDecodeTps: liveDecode,
-          prefillTps: prefill,
-          ttftMs,
-          draftAcceptRate: prom.qwen4_mtp_acceptance_ratio ?? 0,
-        },
-        active > 0 && streamingDecode > 0,
-      );
-    } else {
-      const [stRes, mRes] = await Promise.all([
-        fetch(`${base}/status`, { headers }),
-        fetch(`${base}/metrics`, { headers }),
-      ]);
-      const st = stRes.ok
-        ? ((await stRes.json()) as {
-            weights?: {
-              released?: boolean;
-              restoring?: boolean;
-              ttl_remaining_seconds?: number | null;
-            };
-            memory_actual?: { current_bytes?: number };
-            memory_plan?: { budget?: { hard_budget_bytes?: number } };
-            disk?: { used_bytes?: number; limit_bytes?: number };
-            metrics?: {
-              decode_tokens_per_second?: number;
-              prefill_tokens_per_second?: number;
-              ttft_ms?: { p50?: number };
-              draft_acceptance_rate?: number;
-            };
-          })
-        : {};
-      const prom = mRes.ok ? parsePrometheus(await mRes.text()) : {};
-      const completed = prom.splash_requests_completed_total ?? 0;
-      const liveDecode =
-        prom.splash_decode_tokens_per_second ??
-        st.metrics?.decode_tokens_per_second ??
-        0;
-      const prefill =
-        prom.splash_prefill_tokens_per_second ??
-        st.metrics?.prefill_tokens_per_second ??
-        0;
-      const released = Boolean(st.weights?.released);
-      const decoding = prom.splash_scheduler_decoding ?? 0;
-      const active = decoding + (prom.splash_scheduler_prefilling ?? 0);
-
-      updateMetricsSample(
-        {
-          memoryUsedBytes:
-            prom.splash_memory_current_bytes ?? st.memory_actual?.current_bytes ?? 0,
-          memoryBudgetBytes:
-            prom.splash_memory_limit_bytes ??
-            st.memory_plan?.budget?.hard_budget_bytes ??
-            hardwareSig().recommendedWorkingSetBytes,
-          diskUsedBytes: prom.splash_disk_used_bytes ?? st.disk?.used_bytes ?? 0,
-          diskLimitBytes: prom.splash_disk_limit_bytes ?? st.disk?.limit_bytes ?? 0,
-          released,
-          restoring: Boolean(st.weights?.restoring),
-          ttlRemainingSeconds: computeTtlRemaining(
-            st.weights?.ttl_remaining_seconds,
-            released,
-            active,
-            completed,
-          ),
-          activeRequests: active,
-          queuedRequests: prom.splash_scheduler_queued ?? 0,
-          completedRequests: completed,
-          liveDecodeTps: liveDecode,
-          prefillTps: prefill,
-          ttftMs: prom.splash_ttft_p50_milliseconds ?? st.metrics?.ttft_ms?.p50 ?? 0,
-          draftAcceptRate:
-            prom.splash_draft_acceptance_ratio ?? st.metrics?.draft_acceptance_rate ?? 0,
-        },
-        decoding > 0 && liveDecode > 0,
-      );
+    const prom = mRes.ok ? parsePrometheus(await mRes.text()) : {};
+    const readyList = parsedModels.filter((item) => item.state === "ready");
+    const loadingList = parsedModels.filter((item) => item.state === "loading");
+    const loadedCount = rt.loadedModels ?? rt.loaded_models ?? readyList.length;
+    const restoring = loadingList.length > 0 || Boolean(rt.restoring);
+    const released = readyList.length === 0 && loadedCount === 0;
+    if (!released && !restoring && (lastLoadError || supervisorSig().lastError)) {
+      lastLoadError = "";
+      supervisorSig.update((s) => (s.lastError ? { ...s, lastError: "" } : s));
     }
+
+    const totalLeases = parsedModels.reduce((acc, item) => acc + item.activeLeases, 0);
+    const active = Math.max(
+      prom.qwen4_in_flight_requests ?? 0,
+      prom.gemma4_in_flight_requests ?? 0,
+      totalLeases,
+    );
+    const completed = (prom.qwen4_requests_total ?? 0) + (prom.gemma4_requests_total ?? 0);
+    const streamingDecode =
+      positiveOrZero(prom.gemma4_live_decode_tok_per_sec) ||
+      positiveOrZero(prom.qwen4_live_decode_tok_per_sec);
+    const recentDecode =
+      positiveOrZero(prom.gemma4_last_decode_tok_per_sec) ||
+      positiveOrZero(prom.qwen4_last_decode_tok_per_sec) ||
+      positiveOrZero(prom.gemma4_decode_tok_per_sec) ||
+      positiveOrZero(prom.qwen4_decode_tok_per_sec);
+    const liveDecode =
+      (active > 0 ? streamingDecode : 0) || recentDecode || lastObservedDecodeTps;
+    const prefill =
+      positiveOrZero(prom.gemma4_prefill_tok_per_sec) ||
+      positiveOrZero(prom.qwen4_prefill_tok_per_sec);
+    const lastTtftSecs =
+      positiveOrZero(prom.gemma4_last_ttft_seconds) ||
+      positiveOrZero(prom.qwen4_last_ttft_seconds);
+    const ttftSum =
+      (prom.qwen4_ttft_seconds_total ?? 0) + (prom.gemma4_ttft_seconds_total ?? 0);
+    const ttftMs =
+      lastTtftSecs > 0
+        ? lastTtftSecs * 1000
+        : ttftSum > 0 && completed > 0
+          ? (ttftSum / completed) * 1000
+          : lastObservedTtftMs;
+
+    const minTtl = readyList.reduce<number | undefined>((acc, item) => {
+      if (item.ttlRemainingSeconds === null) return acc;
+      return acc === undefined ? item.ttlRemainingSeconds : Math.min(acc, item.ttlRemainingSeconds);
+    }, undefined);
+    const sumAllocated = readyList.reduce((acc, item) => acc + item.allocatedBytes, 0);
+
+    updateMetricsSample(
+      {
+        memoryUsedBytes: released
+          ? 0
+          : (rt.deviceAllocatedBytes ??
+            rt.device_allocated_bytes ??
+            rt.trackedModelBytes ??
+            sumAllocated ??
+            prom.qwen4_active_gpu_bytes ??
+            prom.gemma4_active_gpu_bytes ??
+            0),
+        memoryBudgetBytes:
+          rt.memoryBudgetBytes ??
+          rt.memory_budget_bytes ??
+          hardwareSig().recommendedWorkingSetBytes,
+        released,
+        restoring,
+        ttlRemainingSeconds: computeTtlRemaining(minTtl, released, active, completed),
+        activeRequests: active,
+        queuedRequests: 0,
+        completedRequests: completed,
+        liveDecodeTps: liveDecode,
+        prefillTps: prefill,
+        ttftMs,
+        draftAcceptRate: prom.qwen4_mtp_acceptance_ratio ?? 0,
+      },
+      active > 0 && streamingDecode > 0,
+    );
   } catch {
-    // Engine warming up or transient poll failure
+    // Daemon warming up or transient poll failure
   }
 }
 

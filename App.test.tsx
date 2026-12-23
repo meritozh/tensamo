@@ -44,10 +44,11 @@ function collectOverflows(
   return out;
 }
 
-// Disable Magpie mutation and remote Hub access during automated headless tests so the developer's
-// live ~/.config/magpie/providers.json is never modified and tests run strictly against local models.
+// Disable auto-start, Magpie mutation, and remote Hub access during headless UI tests so tests
+// remain deterministic and never touch the user's live ~/.config/magpie.
 const TEST_STORAGE = {
   "tensamo.settings.v1": JSON.stringify({
+    autoStart: false,
     magpieAutoSync: false,
     offline: true,
     lazyLoad: false,
@@ -65,22 +66,16 @@ test("renders main panel with hardware summary, Magpie card, and toggles Chinese
   });
 
   expect(app.shows("text:Magpie 统一网关")).toBe(true);
-  expect(app.shows("id:install-magpie-plugin-btn")).toBe(true);
-  expect(app.shows("text:打开 Magpie")).toBe(false);
-  expect(app.shows("id:agent-claude")).toBe(false);
-  expect(app.shows("id:agent-codex")).toBe(false);
-  expect(app.shows("id:agent-opencode")).toBe(false);
-  expect(app.shows("id:agent-pi")).toBe(false);
+  expect(app.shows("text:Tensa 多模型常驻服务")).toBe(true);
+  expect(app.shows("id:engine-select")).toBe(false);
   expect(app.shows("id:model-select")).toBe(true);
   expect(app.shows("id:model-input")).toBe(true);
-  expect(app.shows("id:custom-model-submit")).toBe(false);
-  expect(app.shows("text:启用")).toBe(false);
   expect(app.shows("text:性能推荐与调优")).toBe(true);
   expect(app.shows("text:启动")).toBe(true);
 
   await app.press("id:locale-toggle");
   await app.waitFor("text:Magpie Gateway");
-  expect(app.shows("text:Install Magpie Plugin")).toBe(true);
+  expect(app.shows("text:Tensa Multi-Model Daemon")).toBe(true);
   expect(app.shows("text:Performance & Tuning")).toBe(true);
   expect(app.shows("text:Start")).toBe(true);
 
@@ -88,7 +83,7 @@ test("renders main panel with hardware summary, Magpie card, and toggles Chinese
   await app.waitFor("text:性能推荐与调优");
 });
 
-test("navigates to Settings and Logs screens, switches engines, and shows TTL controls", async () => {
+test("navigates to Settings and Logs screens and shows Tensa-only controls, auto-start, and TTL", async () => {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 396,
@@ -97,11 +92,11 @@ test("navigates to Settings and Logs screens, switches engines, and shows TTL co
   });
 
   await app.press("id:open-settings");
-  await app.waitFor("id:pick-engine-tensa");
-  expect(app.shows("id:simulated-mode-switch")).toBe(false);
+  await app.waitFor("id:tensa-runtime-card");
+  expect(app.shows("id:pick-engine-splash")).toBe(false);
+  expect(app.shows("id:auto-start-switch")).toBe(true);
   expect(app.shows("text:自动接入 Magpie")).toBe(true);
-  expect(app.shows("text:打开 Magpie")).toBe(false);
-  expect(app.shows("id:settings-install-magpie-plugin-btn")).toBe(true);
+  expect(app.shows("text:Lightning MTP 投机解码")).toBe(true);
   expect(app.shows("text:按需自动加载（Auto-Load）")).toBe(true);
   expect(app.shows("text:空闲自动卸载（Auto-Unload）")).toBe(true);
   expect(app.shows("id:ttl-seconds-input")).toBe(true);
@@ -121,12 +116,6 @@ test("navigates to Settings and Logs screens, switches engines, and shows TTL co
   await app.waitFor("id:custom-mirror-input");
   await app.press("id:source-modelscope");
   await app.waitFor("text:modelscope.cn");
-
-  await app.press("id:pick-engine-tensa");
-  await app.waitFor("text:Lightning MTP 投机解码");
-
-  await app.press("id:pick-engine-splash");
-  await app.waitFor("text:KV 缓存格式");
 
   expect(app.shows("text:软件更新")).toBe(true);
   expect(app.shows("id:check-update-btn")).toBe(true);
@@ -159,7 +148,7 @@ test("supports animated NavStack back navigation and segmented goal switching wi
   expect(collectOverflows(app.layoutTree(), 397)).toEqual([]);
 
   await app.press("id:open-settings");
-  await app.waitFor("id:pick-engine-tensa");
+  await app.waitFor("id:tensa-runtime-card");
   await app.back();
   await app.waitFor("id:open-logs");
 
@@ -176,12 +165,12 @@ test("keeps all main-panel elements within 396px width for long model metadata",
     height: 680,
     storage: {
       "tensamo.settings.v1": JSON.stringify({
+        autoStart: false,
         magpieAutoSync: false,
         offline: true,
         lazyLoad: false,
         autoUnload: true,
         ttlSeconds: 600,
-        engine: "tensa",
         modelId: "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
       }),
     },
@@ -219,9 +208,6 @@ test("validates custom owner/repo model input and normalizes HF/ModelScope URLs"
   expect(normalizeCustomModelId("mlx-community/Qwen4-35B-A3B-oQ4e-mtp")).toBe(
     "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
   );
-  expect(normalizeCustomModelId("unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M")).toBe(
-    "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M",
-  );
   expect(
     normalizeCustomModelId("https://huggingface.co/mlx-community/gemma-4-E4B-it-4bit/tree/main"),
   ).toBe("mlx-community/gemma-4-E4B-it-4bit");
@@ -234,7 +220,7 @@ test("validates custom owner/repo model input and normalizes HF/ModelScope URLs"
 
   const gguf = createCustomModelDescriptor("unsloth/Foo-7B-GGUF:Q4_K_M");
   expect(gguf.format).toBe("gguf");
-  expect(gguf.supportedEngines).toEqual(["splash"]);
+  expect(gguf.supportedEngines).toEqual([]);
   expect(gguf.isCustom).toBe(true);
 
   const gemma = createCustomModelDescriptor("unsloth/gemma-4-E4B-it-UD-MLX-4bit");
@@ -304,7 +290,6 @@ test("uses compact 3-bit PLE by default on 48GB Macs and accurately estimates Te
     recommendedWorkingSetBytes: 38.1e9,
     bandwidthGbps: 307,
     macosVersion: "26.0",
-    splashSupported: true,
     tensaSupported: true,
     hasAne: true,
     hasInt8Activations: true,
@@ -318,10 +303,10 @@ test("uses compact 3-bit PLE by default on 48GB Macs and accurately estimates Te
   const gemma = merged.find((m) => m.id === "unsloth/gemma-4-E4B-it-UD-MLX-4bit")!;
   expect(gemma.supportedEngines).toEqual(["tensa"]);
   expect(gemma.hasVision).toBe(true);
-  const tuning = defaultTuningForHardware(hw48, "tensa", gemma, "solo");
+  const tuning = defaultTuningForHardware(hw48, gemma, "solo");
   expect(tuning.maxConcurrency).toBe(1);
-  const vision = estimateMemory(hw48, "tensa", gemma, tuning);
-  const text = estimateMemory(hw48, "tensa", gemma, { ...tuning, noVision: true });
+  const vision = estimateMemory(hw48, gemma, tuning);
+  const text = estimateMemory(hw48, gemma, { ...tuning, noVision: true });
   expect(vision.weightsBytes + vision.visionBytes).toBe(gemma.sizeBytes);
   expect(vision.totalBytes - text.totalBytes).toBe(gemma.visionBytes);
 
@@ -329,34 +314,34 @@ test("uses compact 3-bit PLE by default on 48GB Macs and accurately estimates Te
   expect(asr).toBeDefined();
   expect(asr.supportedEngines).toEqual(["tensa"]);
   expect(asr.capability).toBe("asr");
-  const asrTuning = defaultTuningForHardware(hw48, "tensa", asr, "solo");
+  const asrTuning = defaultTuningForHardware(hw48, asr, "solo");
   expect(asrTuning.maxConcurrency).toBe(1);
   expect(asrTuning.tensaMtp).toBe(false);
-  const asrMem = estimateMemory(hw48, "tensa", asr, asrTuning);
+  const asrMem = estimateMemory(hw48, asr, asrTuning);
   expect(asrMem.kvBytes).toBe(0);
   expect(asrMem.totalBytes).toBeLessThan(2e9);
   expect(asrMem.status).toBe("fits");
 
-  const tuning48 = defaultTuningForHardware(hw48, "tensa", qwen!, "solo");
-  const tuning64 = defaultTuningForHardware(hw64, "tensa", qwen!, "solo");
+  const tuning48 = defaultTuningForHardware(hw48, qwen!, "solo");
+  const tuning64 = defaultTuningForHardware(hw64, qwen!, "solo");
   expect(tuning48.tensaProfile).toBe("compact");
   expect(tuning48.tensaDenseBits).toBe("4");
   expect(tuning48.tensaPleResident).toBe(false);
   expect(tuning64.tensaProfile).toBe("fast");
   expect(tuning64.tensaPleResident).toBe(true);
 
-  const estCompact48 = estimateMemory(hw48, "tensa", qwen!, tuning48);
+  const estCompact48 = estimateMemory(hw48, qwen!, tuning48);
   expect(estCompact48.totalBytes).toBeLessThan(32e9);
   expect(estCompact48.status).toBe("fits");
 
-  const estFast48 = estimateMemory(hw48, "tensa", qwen!, {
+  const estFast48 = estimateMemory(hw48, qwen!, {
     ...tuning48,
     tensaProfile: "fast",
   });
   expect(estFast48.totalBytes).toBeGreaterThan(33e9);
   expect(estFast48.status).toBe("tight");
 
-  const cands48 = buildAutoTuneCandidates(hw48, "tensa", qwen!, tuning48);
+  const cands48 = buildAutoTuneCandidates(hw48, qwen!, tuning48);
   expect(cands48.length).toBe(3);
   expect(cands48.every((c) => c.tuning.tensaProfile === "compact" && !c.tuning.tensaPleResident)).toBe(
     true,
@@ -364,7 +349,7 @@ test("uses compact 3-bit PLE by default on 48GB Macs and accurately estimates Te
   expect(cands48.some((c) => !c.tuning.tensaMtp)).toBe(true);
 });
 
-test("auto-loads model on first request and auto-unloads when idle TTL expires", async () => {
+test("auto-starts resident Tensa daemon in 0 GB standby, auto-loads on request, and auto-unloads after TTL", async () => {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 396,
@@ -372,6 +357,7 @@ test("auto-loads model on first request and auto-unloads when idle TTL expires",
     network: "live",
     storage: {
       "tensamo.settings.v1": JSON.stringify({
+        autoStart: true,
         magpieAutoSync: false,
         offline: true,
         lazyLoad: true,
@@ -382,11 +368,11 @@ test("auto-loads model on first request and auto-unloads when idle TTL expires",
   });
 
   try {
-    // 1. Starts in 0 GB standby (auto-load ready)
-    await app.press("id:main-action-btn");
+    // 1. Automatically starts in 0 GB standby with all local models registered
     await app.waitFor("text:待命 · 收到请求时自动加载", { timeout: 15_000 });
     expect(app.shows("text:待命")).toBe(true);
     expect(app.shows("text:0 GB")).toBe(true);
+    expect(Engines.status().registeredModels.length).toBeGreaterThan(0);
 
     // 2. Sending a prompt triggers automatic on-demand Metal weight load & real inference
     await app.press("id:test-prompt-btn");
@@ -396,10 +382,7 @@ test("auto-loads model on first request and auto-unloads when idle TTL expires",
     await app.waitFor("text:待命", { timeout: 25_000 });
     expect(app.shows("text:0 GB")).toBe(true);
   } finally {
-    if (app.shows("text:停止")) {
-      await app.press("id:main-action-btn");
-      await app.waitFor("text:已停止", { timeout: 10_000 });
-    }
+    shutdownForQuit(1500);
   }
 });
 
@@ -417,14 +400,11 @@ test("runs live Measure benchmark over authenticated ephemeral loopback", async 
     await app.waitFor("text:本机实测结果", { timeout: 90_000 });
     expect(app.shows("text:最快")).toBe(true);
   } finally {
-    if (app.shows("text:停止")) {
-      await app.press("id:main-action-btn");
-      await app.waitFor("text:已停止", { timeout: 10_000 });
-    }
+    shutdownForQuit(1500);
   }
 });
 
-test("shuts down real engine synchronously and clears runtime state", async () => {
+test("shuts down real daemon synchronously and clears runtime state", async () => {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 396,
@@ -446,7 +426,7 @@ test("shuts down real engine synchronously and clears runtime state", async () =
   }
 });
 
-test("auto-tune sweeps candidates and automatically restarts the engine with the winner", async () => {
+test("auto-tune sweeps candidates and automatically restarts the daemon with the winner", async () => {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 396,

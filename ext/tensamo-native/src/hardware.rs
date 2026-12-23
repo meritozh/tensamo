@@ -33,11 +33,9 @@ pub struct HardwareProfile {
     pub bandwidth_gbps: f64,
     /// macOS version string, e.g. `"27.2.1"`.
     pub macos_version: String,
-    /// Whether this Mac satisfies Splash's floor (Apple9+ & macOS 26.4+).
-    pub splash_supported: bool,
     /// Whether this Mac satisfies Tensa's floor (Apple Silicon Metal).
     pub tensa_supported: bool,
-    /// Whether Apple Neural Engine prefill assist is available.
+    /// Whether Apple Neural Engine is present.
     pub has_ane: bool,
     /// Whether hardware INT8 activation path is available (Apple10 / M5+).
     pub has_int8_activations: bool,
@@ -84,7 +82,6 @@ fn compute_profile() -> HardwareProfile {
     let margin = (1024.0 * 1024.0 * 1024.0_f64).max(total_mem as f64 * 0.02);
     let recommended_working_set_bytes = ((total_mem as f64 * share) - margin).max(4.0 * 1024.0 * 1024.0 * 1024.0);
 
-    let splash_supported = apple_gpu_family >= 9 && macos_at_least(&macos_version, 26, 4);
     let tensa_supported = chip_name.contains("Apple") || cfg!(target_arch = "aarch64");
     let has_ane = tensa_supported;
     let has_int8_activations = apple_gpu_family >= 10;
@@ -101,7 +98,6 @@ fn compute_profile() -> HardwareProfile {
         recommended_working_set_bytes,
         bandwidth_gbps,
         macos_version,
-        splash_supported,
         tensa_supported,
         has_ane,
         has_int8_activations,
@@ -234,13 +230,6 @@ fn estimate_bandwidth_gbps(chip: &str, gpu_cores: u32, total_mem_bytes: u64) -> 
     } else {
         100.0
     }
-}
-
-fn macos_at_least(ver: &str, min_major: u32, min_minor: u32) -> bool {
-    let mut parts = ver.split('.');
-    let major = parts.next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
-    let minor = parts.next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
-    (major, minor) >= (min_major, min_minor)
 }
 
 fn sysctl_string(name: &str) -> Option<String> {

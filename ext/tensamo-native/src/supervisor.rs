@@ -1,10 +1,11 @@
-//! Process-global supervisor for Tensa (library host) and Splash (bundled runtime).
+//! Process-global supervisor for Tensamo's single-process multi-model Tensa daemon.
 //!
-//! All engines bind strictly to `127.0.0.1:<ephemeral>` with a fresh per-session
-//! internal Bearer token and auto-register with Magpie as the sole unified API.
+//! `tensamo-tensa-host` binds strictly to `127.0.0.1:<ephemeral>` with a fresh per-session
+//! internal Bearer token, registers ALL locally installed Tensa-compatible checkpoints into
+//! one shared `ModelManager`, and publishes the full local model list to Magpie via `runtime.json`.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     fs::File,
     io::{BufRead, BufReader, Read},
     net::TcpListener,
@@ -19,40 +20,35 @@ use std::{
 };
 
 use nsh_core::prelude::*;
+use serde_json::json;
 
-use crate::{magpie, modelscope_proxy};
+use crate::{magpie, models, modelscope_proxy};
 
 const MAX_LOGS: usize = 400;
 
-/// Availability status of real bundled/linked engine runtimes on disk.
+/// Availability status of the linked Tensa host binary on disk.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct EngineAvailability {
     pub tensa_ready: bool,
     pub tensa_path: String,
     pub tensa_version: String,
     pub tensa_note: String,
-    pub splash_ready: bool,
-    pub splash_path: String,
-    pub splash_version: String,
-    pub splash_note: String,
 }
 
 /// Unified launch configuration passed from TSX to the Rust supervisor.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct EngineStartConfig {
-    /// `"tensa"` or `"splash"`.
-    pub engine: String,
     /// When `true`, automatically registers/updates the `tensamo` provider in Magpie.
     pub sync_magpie: bool,
-    /// Model ID (e.g. `"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"` or local ID).
+    /// Optional primary/requested model ID (empty = register all local runnable models).
     pub model_id: String,
-    /// Display name of the model (recorded in `runtime.json` for Magpie).
+    /// Display name of the primary model.
     pub model_name: String,
-    /// Variant / quantization label (recorded in `runtime.json` for Magpie).
+    /// Variant / quantization label of the primary model.
     pub model_variant: String,
-    /// Whether the model supports vision/image inputs.
+    /// Whether the primary model supports vision/image inputs.
     pub has_vision: bool,
-    /// Optional local snapshot/checkpoint path.
+    /// Optional local snapshot/checkpoint path for the primary model.
     pub model_path: Option<String>,
     /// Max context tokens (`0` = engine auto).
     pub max_context: u32,
@@ -60,7 +56,7 @@ pub struct EngineStartConfig {
     pub effective_context: u32,
     /// Idle unload TTL in seconds (`0` = keep loaded / disable auto-unload).
     pub idle_release_s: u32,
-    /// When `true`, start in standby (0 GB GPU memory) and auto-load weights on the first request.
+    /// When `true`, start in standby (0 GB GPU memory) and auto-load weights on request.
     pub lazy_load: bool,
     /// Disable vision projector when true.
     pub no_vision: bool,
@@ -75,32 +71,23 @@ pub struct EngineStartConfig {
     /// Optional GPU memory budget in GiB (`0` = auto).
     pub memory_budget_gib: u32,
 
-    // --- Tensa-specific performance knobs ---
+    // --- Tensa performance knobs ---
     pub tensa_profile: String,
     pub tensa_mtp: bool,
     pub tensa_mtp_depth: u32,
     pub tensa_dense_bits: String,
     pub tensa_ple_resident: bool,
-
-    // --- Splash-specific performance knobs ---
-    pub splash_kv_format: String,
-    pub splash_state_format: String,
-    pub splash_weights: String,
-    pub splash_ple_memory: String,
-    pub splash_ple_file_cache: String,
-    pub splash_expert_memory: String,
-    pub splash_disable_ane: bool,
-    pub splash_persistent_cache: bool,
-    pub splash_gpu_share: u32,
 }
 
-/// Snapshot of the supervised engine state.
+/// Snapshot of the supervised Tensa daemon state.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct SupervisorSnapshot {
     /// `"stopped" | "loading" | "ready" | "stopping" | "error"`.
     pub phase: String,
     pub engine: String,
     pub model_id: String,
+    /// All model IDs registered in the running Tensa daemon.
+    pub registered_models: Vec<String>,
     /// Ephemeral loopback port used strictly for internal IPC & Magpie upstream.
     pub internal_port: u32,
     pub pid: u32,
@@ -117,21 +104,20 @@ pub struct SupervisorSnapshot {
 
 enum ActiveBackend {
     None,
-    ChildProcess { pid: u32, engine: String },
+    ChildProcess { pid: u32 },
 }
 
 struct SupervisorState {
     phase: String,
-    engine: String,
     model_id: String,
     model_name: String,
     model_variant: String,
     has_vision: bool,
+    registered_models: Vec<String>,
     sync_magpie: bool,
     internal_port: u32,
     internal_token: String,
     effective_context: u32,
-    lazy_load: bool,
     load_stage: String,
     load_progress: f64,
     started_at_ms: f64,
@@ -149,16 +135,15 @@ impl Default for SupervisorState {
     fn default() -> Self {
         Self {
             phase: "stopped".to_owned(),
-            engine: "splash".to_owned(),
             model_id: String::new(),
             model_name: String::new(),
             model_variant: String::new(),
             has_vision: false,
+            registered_models: Vec::new(),
             sync_magpie: true,
             internal_port: 0,
             internal_token: String::new(),
             effective_context: 131_072,
-            lazy_load: true,
             load_stage: String::new(),
             load_progress: 0.0,
             started_at_ms: 0.0,
@@ -177,27 +162,27 @@ impl Default for SupervisorState {
 static SUPERVISOR: OnceLock<Mutex<SupervisorState>> = OnceLock::new();
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static ACTIVE_PGID: AtomicI32 = AtomicI32::new(0);
-static LIVE_PGIDS: OnceLock<Mutex<Vec<(i32, String)>>> = OnceLock::new();
+static LIVE_PGIDS: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
 static ATEXIT_ONCE: Once = Once::new();
 
-fn live_pgids() -> &'static Mutex<Vec<(i32, String)>> {
+fn live_pgids() -> &'static Mutex<Vec<i32>> {
     LIVE_PGIDS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn track_pgid(pgid: i32, engine: &str) {
+fn track_pgid(pgid: i32) {
     if pgid <= 0 {
         return;
     }
     if let Ok(mut guard) = live_pgids().lock() {
-        if !guard.iter().any(|(id, _)| *id == pgid) {
-            guard.push((pgid, engine.to_owned()));
+        if !guard.contains(&pgid) {
+            guard.push(pgid);
         }
     }
 }
 
 fn untrack_pgid(pgid: i32) {
     if let Ok(mut guard) = live_pgids().lock() {
-        guard.retain(|(id, _)| *id != pgid);
+        guard.retain(|id| *id != pgid);
     }
 }
 
@@ -258,9 +243,9 @@ extern "C" fn cleanup_on_process_exit() {
     }
     if let Some(mutex) = LIVE_PGIDS.get() {
         if let Ok(mut guard) = mutex.try_lock() {
-            let remaining: Vec<(i32, String)> = guard.drain(..).collect();
+            let remaining: Vec<i32> = guard.drain(..).collect();
             drop(guard);
-            for (pgid, _eng) in remaining {
+            for pgid in remaining {
                 if pgid > 0 && pgid != active {
                     had_any = true;
                     terminate_pgid_blocking(pgid, libc::SIGKILL, Duration::ZERO);
@@ -336,14 +321,13 @@ fn generate_ephemeral_token() -> String {
 
 pub fn check_availability() -> EngineAvailability {
     let tensa_bin = find_tensa_host_binary();
-    let splash_dir = find_splash_bundle_dir();
 
     let (tensa_ready, tensa_path, tensa_version, tensa_note) = match tensa_bin {
         Some(p) => {
             let note = if is_tensa_host_stale(&p) {
                 "Binary is older than engines/tensa-host/src — run ./scripts/build-engines.sh to rebuild.".to_owned()
             } else {
-                "Linked directly against meritozh/tensa (dev) crates.".to_owned()
+                "Linked directly against meritozh/tensa (dev) crates (single-process multi-model runtime).".to_owned()
             };
             (
                 true,
@@ -360,43 +344,25 @@ pub fn check_availability() -> EngineAvailability {
         ),
     };
 
-    let (splash_ready, splash_path, splash_version, splash_note) = match splash_dir {
-        Some((p, ver, kind)) => (
-            true,
-            p.display().to_string(),
-            ver,
-            format!("Using {kind} Splash runtime (zero external CLI required)."),
-        ),
-        None => (
-            false,
-            String::new(),
-            "1.8.2".to_owned(),
-            "Not bundled yet — run `scripts/bundle-splash.sh` to embed Splash into the app bundle.".to_owned(),
-        ),
-    };
-
     EngineAvailability {
         tensa_ready,
         tensa_path,
         tensa_version,
         tensa_note,
-        splash_ready,
-        splash_path,
-        splash_version,
-        splash_note,
     }
 }
 
 pub fn get_snapshot() -> SupervisorSnapshot {
     let guard = state().lock().unwrap();
     let pid = match &guard.backend {
-        ActiveBackend::ChildProcess { pid, .. } => *pid,
+        ActiveBackend::ChildProcess { pid } => *pid,
         ActiveBackend::None => 0,
     };
     SupervisorSnapshot {
         phase: guard.phase.clone(),
-        engine: guard.engine.clone(),
+        engine: "tensa".to_owned(),
         model_id: guard.model_id.clone(),
+        registered_models: guard.registered_models.clone(),
         internal_port: guard.internal_port,
         pid,
         load_stage: guard.load_stage.clone(),
@@ -432,42 +398,132 @@ pub fn clear_logs() {
     }
 }
 
-fn current_model_info(guard: &SupervisorState) -> magpie::RuntimeModelInfo {
-    magpie::RuntimeModelInfo {
-        id: guard.model_id.clone(),
-        name: guard.model_name.clone(),
-        variant: guard.model_variant.clone(),
-        context: guard.effective_context,
-        has_vision: guard.has_vision,
-        reasoning: false,
-    }
-}
-
 fn backend_pid(guard: &SupervisorState) -> u32 {
     match &guard.backend {
-        ActiveBackend::ChildProcess { pid, .. } => *pid,
+        ActiveBackend::ChildProcess { pid } => *pid,
         ActiveBackend::None => 0,
     }
 }
 
-/// Triggers a manual re-sync of the running engine into Magpie via `runtime.json`.
+fn build_runtime_models_list(
+    registered_ids: &[String],
+    primary_id: &str,
+    primary_name: &str,
+    primary_variant: &str,
+    primary_ctx: u32,
+    primary_has_vision: bool,
+) -> Vec<magpie::RuntimeModelInfo> {
+    let scanned = models::scan_local_models();
+    let runnable_local: Vec<models::LocalModelInfo> = scanned
+        .into_iter()
+        .filter(|m| m.supported_engines.iter().any(|e| e == "tensa"))
+        .collect();
+
+    let filter_set: HashSet<&str> = registered_ids.iter().map(String::as_str).collect();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for lm in &runnable_local {
+        if !filter_set.is_empty() && !filter_set.contains(lm.id.as_str()) {
+            continue;
+        }
+        if !seen.insert(lm.id.clone()) {
+            continue;
+        }
+        let cap = models::model_capability(&lm.architecture, &lm.id);
+        let lower_id = lm.id.to_ascii_lowercase();
+        let reasoning = cap == "chat" && (lower_id.contains("qwen4") || lower_id.contains("thinking"));
+        let context = if lm.id == primary_id && primary_ctx > 0 {
+            primary_ctx
+        } else if lm.native_context > 0 {
+            lm.native_context
+        } else {
+            131_072
+        };
+        out.push(magpie::RuntimeModelInfo {
+            id: lm.id.clone(),
+            name: lm.name.clone(),
+            variant: lm.variant.clone(),
+            architecture: lm.architecture.clone(),
+            capability: cap.to_owned(),
+            context,
+            has_vision: lm.has_vision,
+            reasoning,
+        });
+    }
+
+    // Include any registered model that was resolved via an explicit `--model-dir` outside HF cache.
+    for reg_id in registered_ids {
+        if !seen.insert(reg_id.clone()) {
+            continue;
+        }
+        let cap = models::model_capability("", reg_id);
+        let lower_id = reg_id.to_ascii_lowercase();
+        let is_primary = reg_id == primary_id;
+        out.push(magpie::RuntimeModelInfo {
+            id: reg_id.clone(),
+            name: if is_primary && !primary_name.is_empty() {
+                primary_name.to_owned()
+            } else {
+                reg_id
+                    .rsplit_once('/')
+                    .map(|(_, repo)| repo.to_owned())
+                    .unwrap_or_else(|| reg_id.clone())
+            },
+            variant: if is_primary {
+                primary_variant.to_owned()
+            } else {
+                String::new()
+            },
+            architecture: String::new(),
+            capability: cap.to_owned(),
+            context: if is_primary && primary_ctx > 0 {
+                primary_ctx
+            } else {
+                131_072
+            },
+            has_vision: is_primary && primary_has_vision,
+            reasoning: cap == "chat" && (lower_id.contains("qwen4") || lower_id.contains("thinking")),
+        });
+    }
+
+    out
+}
+
+/// Triggers a manual re-sync of the running Tensa daemon & all local models into Magpie via `runtime.json`.
 pub fn resync_magpie_now() -> Result<String, String> {
-    let (ready, port, engine, engine_pid, token, model) = {
+    let (ready, port, engine_pid, token, reg_ids, primary_id, primary_name, primary_variant, primary_ctx, primary_vision) = {
         let guard = state().lock().unwrap();
         (
             guard.phase == "ready",
             guard.internal_port,
-            guard.engine.clone(),
             backend_pid(&guard),
             guard.internal_token.clone(),
-            current_model_info(&guard),
+            guard.registered_models.clone(),
+            guard.model_id.clone(),
+            guard.model_name.clone(),
+            guard.model_variant.clone(),
+            guard.effective_context,
+            guard.has_vision,
         )
     };
     if !ready || port == 0 {
-        return Err("Engine is not ready yet".to_owned());
+        return Err("Tensa daemon is not ready yet".to_owned());
     }
-    magpie::write_runtime_ready(port, &engine, engine_pid, &token, &model)?;
-    let st = magpie::probe_status(&model.id, true);
+    let runtime_models = build_runtime_models_list(
+        &reg_ids,
+        &primary_id,
+        &primary_name,
+        &primary_variant,
+        primary_ctx,
+        primary_vision,
+    );
+    let primary_opt = (!primary_id.is_empty()).then_some(primary_id.as_str());
+    magpie::write_runtime_ready(port, engine_pid, &token, &runtime_models, primary_opt)?;
+    let slug_model = primary_opt
+        .or_else(|| runtime_models.first().map(|m| m.id.as_str()))
+        .unwrap_or("");
+    let st = magpie::probe_status(slug_model, true);
     if !st.plugin_installed || !st.plugin_connected {
         let mut guard = state().lock().unwrap();
         guard.magpie_synced = false;
@@ -477,13 +533,20 @@ pub fn resync_magpie_now() -> Result<String, String> {
     }
     match magpie::trigger_sync() {
         Ok(()) => {
-            let slug = format!("{}/{}", magpie::PROVIDER_ID, model.id);
+            let slug = if slug_model.is_empty() {
+                format!("{}/* ({} models)", magpie::PROVIDER_ID, runtime_models.len())
+            } else {
+                format!("{}/{}", magpie::PROVIDER_ID, slug_model)
+            };
             let mut guard = state().lock().unwrap();
             guard.magpie_synced = true;
             guard.magpie_model_slug = slug.clone();
             guard.magpie_error.clear();
             drop(guard);
-            push_log(&format!("Magpie · plugin synced as {slug}"));
+            push_log(&format!(
+                "Magpie · plugin synced ({} local models available)",
+                runtime_models.len()
+            ));
             Ok(slug)
         }
         Err(err) => {
@@ -499,24 +562,44 @@ pub fn resync_magpie_now() -> Result<String, String> {
 
 /// Writes `runtime.json` and marks Magpie synced right after one-click plugin install.
 pub fn refresh_runtime_after_plugin_install() {
-    let (ready, should_sync, port, engine, engine_pid, token, model) = {
+    let (ready, should_sync, port, engine_pid, token, reg_ids, primary_id, primary_name, primary_variant, primary_ctx, primary_vision) = {
         let guard = state().lock().unwrap();
         (
             guard.phase == "ready",
             guard.sync_magpie,
             guard.internal_port,
-            guard.engine.clone(),
             backend_pid(&guard),
             guard.internal_token.clone(),
-            current_model_info(&guard),
+            guard.registered_models.clone(),
+            guard.model_id.clone(),
+            guard.model_name.clone(),
+            guard.model_variant.clone(),
+            guard.effective_context,
+            guard.has_vision,
         )
     };
     if !ready || !should_sync || port == 0 {
         return;
     }
-    if magpie::write_runtime_ready(port, &engine, engine_pid, &token, &model).is_ok() {
+    let runtime_models = build_runtime_models_list(
+        &reg_ids,
+        &primary_id,
+        &primary_name,
+        &primary_variant,
+        primary_ctx,
+        primary_vision,
+    );
+    let primary_opt = (!primary_id.is_empty()).then_some(primary_id.as_str());
+    if magpie::write_runtime_ready(port, engine_pid, &token, &runtime_models, primary_opt).is_ok() {
         let _ = magpie::trigger_sync();
-        let slug = format!("{}/{}", magpie::PROVIDER_ID, model.id);
+        let slug_model = primary_opt
+            .or_else(|| runtime_models.first().map(|m| m.id.as_str()))
+            .unwrap_or("");
+        let slug = if slug_model.is_empty() {
+            format!("{}/*", magpie::PROVIDER_ID)
+        } else {
+            format!("{}/{}", magpie::PROVIDER_ID, slug_model)
+        };
         let mut guard = state().lock().unwrap();
         guard.magpie_synced = true;
         guard.magpie_model_slug = slug;
@@ -535,7 +618,7 @@ pub fn clear_magpie_synced() {
 
 fn spawn_magpie_sync_on_ready(gen_id: u64) {
     std::thread::spawn(move || {
-        let (should_write, port, engine, engine_pid, token, model) = {
+        let (should_write, port, engine_pid, token, reg_ids, primary_id, primary_name, primary_variant, primary_ctx, primary_vision) = {
             let guard = state().lock().unwrap();
             if guard.generation != gen_id || guard.stop_requested {
                 return;
@@ -543,16 +626,31 @@ fn spawn_magpie_sync_on_ready(gen_id: u64) {
             (
                 guard.sync_magpie || magpie::has_explicit_state_dir(),
                 guard.internal_port,
-                guard.engine.clone(),
                 backend_pid(&guard),
                 guard.internal_token.clone(),
-                current_model_info(&guard),
+                guard.registered_models.clone(),
+                guard.model_id.clone(),
+                guard.model_name.clone(),
+                guard.model_variant.clone(),
+                guard.effective_context,
+                guard.has_vision,
             )
         };
         if !should_write || port == 0 {
             return;
         }
-        if let Err(err) = magpie::write_runtime_ready(port, &engine, engine_pid, &token, &model) {
+        let runtime_models = build_runtime_models_list(
+            &reg_ids,
+            &primary_id,
+            &primary_name,
+            &primary_variant,
+            primary_ctx,
+            primary_vision,
+        );
+        let primary_opt = (!primary_id.is_empty()).then_some(primary_id.as_str());
+        if let Err(err) =
+            magpie::write_runtime_ready(port, engine_pid, &token, &runtime_models, primary_opt)
+        {
             let mut guard = state().lock().unwrap();
             if guard.generation != gen_id {
                 return;
@@ -563,7 +661,10 @@ fn spawn_magpie_sync_on_ready(gen_id: u64) {
             push_log(&format!("Magpie · failed to write runtime.json: {err}"));
             return;
         }
-        let st = magpie::probe_status(&model.id, true);
+        let slug_model = primary_opt
+            .or_else(|| runtime_models.first().map(|m| m.id.as_str()))
+            .unwrap_or("");
+        let st = magpie::probe_status(slug_model, true);
         if !st.plugin_installed || !st.plugin_connected {
             let mut guard = state().lock().unwrap();
             if guard.generation != gen_id {
@@ -573,12 +674,19 @@ fn spawn_magpie_sync_on_ready(gen_id: u64) {
             guard.magpie_model_slug.clear();
             guard.magpie_error.clear();
             drop(guard);
-            push_log("Magpie · runtime.json updated (install Magpie plugin to expose tensamo/*)");
+            push_log(&format!(
+                "Magpie · runtime.json updated with {} local models (install Magpie plugin to expose tensamo/*)",
+                runtime_models.len()
+            ));
             return;
         }
         match magpie::trigger_sync() {
             Ok(()) => {
-                let slug = format!("{}/{}", magpie::PROVIDER_ID, model.id);
+                let slug = if slug_model.is_empty() {
+                    format!("{}/*", magpie::PROVIDER_ID)
+                } else {
+                    format!("{}/{}", magpie::PROVIDER_ID, slug_model)
+                };
                 let mut guard = state().lock().unwrap();
                 if guard.generation != gen_id {
                     return;
@@ -587,7 +695,10 @@ fn spawn_magpie_sync_on_ready(gen_id: u64) {
                 guard.magpie_model_slug = slug.clone();
                 guard.magpie_error.clear();
                 drop(guard);
-                push_log(&format!("Magpie · plugin synced as {slug}"));
+                push_log(&format!(
+                    "Magpie · plugin synced ({} local models available)",
+                    runtime_models.len()
+                ));
             }
             Err(err) => {
                 let mut guard = state().lock().unwrap();
@@ -620,17 +731,16 @@ pub fn start_engine(cfg: EngineStartConfig) -> Result<SupervisorSnapshot, String
         let mut guard = state().lock().unwrap();
         guard.generation += 1;
         guard.phase = "loading".to_owned();
-        guard.engine = cfg.engine.clone();
         guard.model_id = cfg.model_id.clone();
         guard.model_name = cfg.model_name.clone();
         guard.model_variant = cfg.model_variant.clone();
         guard.has_vision = cfg.has_vision;
+        guard.registered_models.clear();
         guard.sync_magpie = cfg.sync_magpie;
         guard.internal_port = port as u32;
         guard.internal_token = token.clone();
         guard.effective_context = effective_ctx;
-        guard.lazy_load = cfg.lazy_load;
-        guard.load_stage = "Initializing engine…".to_owned();
+        guard.load_stage = "Starting Tensa runtime…".to_owned();
         guard.load_progress = 0.1;
         guard.started_at_ms = now_ms();
         guard.last_error.clear();
@@ -642,13 +752,32 @@ pub fn start_engine(cfg: EngineStartConfig) -> Result<SupervisorSnapshot, String
         guard.generation
     };
 
-    if cfg.engine == "tensa" {
-        start_real_tensa(cfg, port, token, gen_id)?;
-    } else {
-        start_real_splash(cfg, port, token, gen_id)?;
-    }
+    start_real_tensa(cfg, port, token, gen_id)?;
 
     Ok(get_snapshot())
+}
+
+fn write_local_models_manifest(data_dir: &Path, no_vision: bool) -> Result<(PathBuf, usize), String> {
+    let local_runnable: Vec<models::LocalModelInfo> = models::scan_local_models()
+        .into_iter()
+        .filter(|m| m.supported_engines.iter().any(|e| e == "tensa"))
+        .collect();
+    let entries: Vec<serde_json::Value> = local_runnable
+        .iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "dir": m.path,
+                "noVision": no_vision,
+            })
+        })
+        .collect();
+    let manifest_path = data_dir.join("models-manifest.json");
+    let bytes = serde_json::to_vec_pretty(&entries)
+        .map_err(|e| format!("Failed to serialize models-manifest.json: {e}"))?;
+    std::fs::write(&manifest_path, &bytes)
+        .map_err(|e| format!("Failed to write {}: {e}", manifest_path.display()))?;
+    Ok((manifest_path, entries.len()))
 }
 
 fn start_real_tensa(
@@ -671,14 +800,19 @@ fn start_real_tensa(
     }
 
     let data_dir = tensamo_data_dir().join("tensa");
-    let _ = std::fs::create_dir_all(&data_dir);
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", data_dir.display()))?;
+    let (manifest_path, local_count) = write_local_models_manifest(&data_dir, cfg.no_vision)?;
+    push_log(&format!(
+        "Tensa · discovered {local_count} local runnable model(s) for multi-model daemon"
+    ));
 
     let mut args = vec![
         "serve".to_owned(),
         "--bind".to_owned(),
         format!("127.0.0.1:{port}"),
-        "--model-id".to_owned(),
-        cfg.model_id.clone(),
+        "--models-manifest".to_owned(),
+        manifest_path.display().to_string(),
         "--data-dir".to_owned(),
         data_dir.display().to_string(),
         "--keep-alive-s".to_owned(),
@@ -692,6 +826,10 @@ fn start_real_tensa(
         "--ple-resident".to_owned(),
         if cfg.tensa_ple_resident { "on" } else { "off" }.to_owned(),
     ];
+    if !cfg.model_id.trim().is_empty() {
+        args.push("--model-id".to_owned());
+        args.push(cfg.model_id.trim().to_owned());
+    }
     if let Some(model_dir) = cfg.model_path.clone().filter(|s| !s.is_empty()) {
         if Path::new(&model_dir).exists() {
             args.push("--model-dir".to_owned());
@@ -738,124 +876,7 @@ fn start_real_tensa(
 
     apply_hub_env(&mut cmd, "Tensa", &cfg.download_source, &cfg.custom_mirror_url)?;
 
-    spawn_child_process(cmd, "tensa", gen_id)
-}
-
-fn start_real_splash(
-    cfg: EngineStartConfig,
-    port: u16,
-    token: String,
-    gen_id: u64,
-) -> Result<(), String> {
-    let Some((libexec, _, _)) = find_splash_bundle_dir() else {
-        return Err(
-            "Bundled Splash runtime not found. Run `scripts/bundle-splash.sh` to embed Splash into Tensamo."
-                .to_owned(),
-        );
-    };
-
-    let python = libexec.join("python/bin/python3");
-    let launcher = libexec.join("install/launcher.py");
-    let mut args = vec![
-        "-s".to_owned(),
-        "-u".to_owned(),
-        launcher.display().to_string(),
-        "serve".to_owned(),
-        "--model".to_owned(),
-        cfg.model_id.clone(),
-        "--host".to_owned(),
-        "127.0.0.1".to_owned(),
-        "--port".to_owned(),
-        port.to_string(),
-    ];
-
-    if let Some(dir) = cfg.model_path.clone().filter(|s| !s.is_empty()) {
-        if Path::new(&dir).exists() {
-            args.push("--model-dir".to_owned());
-            args.push(dir);
-        }
-    }
-    if cfg.offline {
-        args.push("--offline".to_owned());
-    }
-    if cfg.no_vision {
-        args.push("--language-only".to_owned());
-    }
-    args.push("--idle-release".to_owned());
-    if cfg.idle_release_s == 0 {
-        args.push("off".to_owned());
-    } else {
-        args.push(format!("{}s", cfg.idle_release_s));
-    }
-    args.push("--shutdown-timeout".to_owned());
-    args.push("2".to_owned());
-    if cfg.max_context > 0 {
-        args.push("--max-context".to_owned());
-        if cfg.max_context % 1024 == 0 {
-            args.push(format!("{}K", cfg.max_context / 1024));
-        } else {
-            args.push(cfg.max_context.to_string());
-        }
-    }
-    if cfg.memory_budget_gib > 0 {
-        args.push("--max-memory".to_owned());
-        args.push(format!("{}G", cfg.memory_budget_gib));
-    }
-    if !cfg.splash_kv_format.is_empty() {
-        args.push("--kv-format".to_owned());
-        args.push(cfg.splash_kv_format.clone());
-    }
-    if !cfg.splash_state_format.is_empty() {
-        args.push("--state-format".to_owned());
-        args.push(cfg.splash_state_format.clone());
-    }
-    if !cfg.splash_weights.is_empty() {
-        args.push("--weights".to_owned());
-        args.push(cfg.splash_weights.clone());
-    }
-    if !cfg.splash_ple_memory.is_empty() {
-        args.push("--ple-memory".to_owned());
-        args.push(cfg.splash_ple_memory.clone());
-    }
-    if !cfg.splash_ple_file_cache.is_empty() {
-        args.push("--ple-file-cache".to_owned());
-        args.push(cfg.splash_ple_file_cache.clone());
-    }
-    if !cfg.splash_expert_memory.is_empty() {
-        args.push("--expert-memory".to_owned());
-        args.push(cfg.splash_expert_memory.clone());
-    }
-    if cfg.splash_disable_ane {
-        args.push("--disable-ane".to_owned());
-    }
-    if cfg.splash_persistent_cache {
-        args.push("--persistent-cache".to_owned());
-    }
-    if cfg.max_concurrency > 0 {
-        args.push("--max-concurrent-requests".to_owned());
-        args.push(cfg.max_concurrency.clamp(1, 8).to_string());
-    }
-    if cfg.splash_gpu_share >= 50 && cfg.splash_gpu_share <= 100 {
-        args.push("--gpu-share".to_owned());
-        args.push(cfg.splash_gpu_share.to_string());
-    }
-
-    let mut cmd = Command::new(&python);
-    cmd.args(&args)
-        .current_dir(&libexec)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .env("PYTHONUNBUFFERED", "1")
-        .env("SPLASH_APP_PID", std::process::id().to_string())
-        .env("SPLASH_API_KEY", token)
-        .env_remove("SPLASH_PORT")
-        .process_group(0);
-
-    apply_hub_env(&mut cmd, "Splash", &cfg.download_source, &cfg.custom_mirror_url)?;
-
-    spawn_child_process(cmd, "splash", gen_id)
+    spawn_child_process(cmd, gen_id)
 }
 
 fn is_modelscope_url(raw: &str) -> bool {
@@ -888,9 +909,9 @@ fn validate_mirror_url(raw: &str) -> Result<String, String> {
     }
 }
 
-/// Injects unified `HF_ENDPOINT` environment variables for both Splash and Tensa.
+/// Injects unified `HF_ENDPOINT` environment variables for Tensa.
 /// When ModelScope is selected, routes traffic through Tensamo's local loopback
-/// HF-to-ModelScope adapter so neither engine needs ModelScope-specific patches.
+/// HF-to-ModelScope adapter so Tensa needs no ModelScope-specific patches.
 fn apply_hub_env(
     cmd: &mut Command,
     engine_label: &str,
@@ -961,7 +982,7 @@ fn merged_no_proxy(required: &[&str]) -> String {
     entries.join(",")
 }
 
-fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<(), String> {
+fn spawn_child_process(mut cmd: Command, gen_id: u64) -> Result<(), String> {
     ATEXIT_ONCE.call_once(|| {
         unsafe {
             libc::atexit(cleanup_on_process_exit);
@@ -970,19 +991,17 @@ fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<()
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to spawn {engine} process: {e}"))?;
+        .map_err(|e| format!("Failed to spawn tensa process: {e}"))?;
     let pid = child.id();
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let eng_out = engine.to_owned();
-    let eng_err = engine.to_owned();
 
     if let Some(out) = stdout {
-        spawn_log_reader(Box::new(out), eng_out, gen_id);
+        spawn_log_reader(Box::new(out), gen_id);
     }
     if let Some(err) = stderr {
-        spawn_log_reader(Box::new(err), eng_err, gen_id);
+        spawn_log_reader(Box::new(err), gen_id);
     }
 
     {
@@ -994,11 +1013,8 @@ fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<()
             return Ok(());
         }
         ACTIVE_PGID.store(pid as i32, Ordering::SeqCst);
-        track_pgid(pid as i32, engine);
-        guard.backend = ActiveBackend::ChildProcess {
-            pid,
-            engine: engine.to_owned(),
-        };
+        track_pgid(pid as i32);
+        guard.backend = ActiveBackend::ChildProcess { pid };
     }
 
     std::thread::spawn(move || {
@@ -1011,6 +1027,7 @@ fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<()
                 return;
             }
             guard.backend = ActiveBackend::None;
+            guard.registered_models.clear();
             guard.magpie_synced = false;
             guard.magpie_model_slug.clear();
             let mut exit_err = None;
@@ -1022,7 +1039,7 @@ fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<()
                 let code = exit_status.and_then(|s| s.code());
                 let sig = exit_status.and_then(|s| s.signal());
                 let msg = if sig == Some(libc::SIGKILL) {
-                    "Engine killed by macOS (SIGKILL — likely out of memory). Try Tensa compact profile or switch engine to Splash.".to_owned()
+                    "Engine killed by macOS (SIGKILL — likely out of memory). Try Tensa compact profile or lower GPU memory budget.".to_owned()
                 } else if let Some(sig) = sig {
                     format!("Engine terminated by signal {sig}")
                 } else {
@@ -1051,16 +1068,28 @@ fn spawn_child_process(mut cmd: Command, engine: &str, gen_id: u64) -> Result<()
     Ok(())
 }
 
-fn spawn_log_reader(pipe: Box<dyn Read + Send>, engine: String, gen_id: u64) {
+fn spawn_log_reader(pipe: Box<dyn Read + Send>, gen_id: u64) {
     std::thread::spawn(move || {
         for line in BufReader::new(pipe).lines().map_while(Result::ok) {
             push_log(&line);
-            handle_engine_line(&engine, &line, gen_id);
+            handle_engine_line(&line, gen_id);
         }
     });
 }
 
-fn handle_engine_line(engine: &str, line: &str, gen_id: u64) {
+fn parse_models_array(v: &serde_json::Value) -> Option<Vec<String>> {
+    let arr = v.get("models")?.as_array()?;
+    let list: Vec<String> = arr
+        .iter()
+        .filter_map(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    Some(list)
+}
+
+fn handle_engine_line(line: &str, gen_id: u64) {
     let mut became_ready = false;
     {
         let Ok(mut guard) = state().lock() else {
@@ -1070,7 +1099,7 @@ fn handle_engine_line(engine: &str, line: &str, gen_id: u64) {
             return;
         }
 
-        if engine == "tensa" && line.starts_with('{') {
+        if line.starts_with('{') {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
                 match v.get("event").and_then(|e| e.as_str()) {
                     Some("downloading") => {
@@ -1091,11 +1120,20 @@ fn handle_engine_line(engine: &str, line: &str, gen_id: u64) {
                             guard.load_progress = 0.25;
                         }
                     }
+                    Some("listening") => {
+                        if let Some(list) = parse_models_array(&v) {
+                            guard.registered_models = list;
+                        }
+                        guard.load_progress = 0.4;
+                    }
                     Some("loading") => {
                         guard.load_stage = "Loading model weights onto Metal…".to_owned();
-                        guard.load_progress = 0.45;
+                        guard.load_progress = 0.55;
                     }
                     Some("ready") => {
+                        if let Some(list) = parse_models_array(&v) {
+                            guard.registered_models = list;
+                        }
                         guard.phase = "ready".to_owned();
                         guard.load_stage = "Ready".to_owned();
                         guard.load_progress = 1.0;
@@ -1110,59 +1148,14 @@ fn handle_engine_line(engine: &str, line: &str, gen_id: u64) {
                     _ => {}
                 }
             }
-        } else if line.contains("Ready ·") {
-            guard.phase = "ready".to_owned();
-            guard.load_stage = "Ready".to_owned();
-            guard.load_progress = 1.0;
-            became_ready = true;
-        } else if line.starts_with("Downloading ") || line.starts_with("Fetching ") {
-            guard.load_stage = line.to_owned();
-            guard.load_progress = 0.30;
-        } else if line.contains("Weights loaded") {
-            guard.load_stage = line.to_owned();
-            guard.load_progress = 0.55;
-        } else if line.contains("Warming up ·") {
-            guard.load_stage = line.to_owned();
-            guard.load_progress = 0.80;
-        } else if line.contains("Error ·") || line.starts_with("error:") {
-            guard.last_error = line.to_owned();
-        } else if engine == "tensa" && line.contains(" ERROR ") {
+        } else if line.contains(" ERROR ") {
             guard.last_error = line.trim().to_owned();
         }
     }
 
     if became_ready {
         spawn_magpie_sync_on_ready(gen_id);
-        // If Splash started with lazy_load enabled, release warmed weights right after Ready
-        // so it sits at 0 GB GPU memory until the first incoming request restores them.
-        let splash_lazy = {
-            let guard = state().lock().unwrap();
-            guard.generation == gen_id
-                && guard.engine == "splash"
-                && guard.lazy_load
-                && guard.internal_port > 0
-        };
-        if splash_lazy {
-            let (port, token) = {
-                let guard = state().lock().unwrap();
-                (guard.internal_port, guard.internal_token.clone())
-            };
-            runtime().spawn(async move {
-                let _ = release_splash_weights(port, &token).await;
-            });
-        }
     }
-}
-
-async fn release_splash_weights(port: u32, token: &str) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port as u16)).await?;
-    let req = format!(
-        "POST /v1/memory/release HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-    );
-    stream.write_all(req.as_bytes()).await?;
-    stream.flush().await?;
-    Ok(())
 }
 
 pub fn stop_engine(force: bool) -> Result<SupervisorSnapshot, String> {
@@ -1173,6 +1166,7 @@ pub fn stop_engine(force: bool) -> Result<SupervisorSnapshot, String> {
         guard.stop_requested = true;
         guard.generation += 1;
         guard.phase = "stopped".to_owned();
+        guard.registered_models.clear();
         guard.internal_port = 0;
         guard.internal_token.clear();
         guard.load_stage.clear();
@@ -1185,15 +1179,9 @@ pub fn stop_engine(force: bool) -> Result<SupervisorSnapshot, String> {
 
     match backend {
         ActiveBackend::None => {}
-        ActiveBackend::ChildProcess { pid, engine } => {
+        ActiveBackend::ChildProcess { pid } => {
             let pgid = pid as i32;
-            let sig = if force {
-                libc::SIGKILL
-            } else if engine == "splash" {
-                libc::SIGINT
-            } else {
-                libc::SIGTERM
-            };
+            let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
             let grace = if force {
                 Duration::ZERO
             } else {
@@ -1224,7 +1212,7 @@ pub fn stop_engine(force: bool) -> Result<SupervisorSnapshot, String> {
     Ok(get_snapshot())
 }
 
-/// Synchronously terminates the active engine and any in-flight stopping process groups,
+/// Synchronously terminates the active Tensa daemon and any in-flight stopping process groups,
 /// waiting up to `timeout_ms` for graceful shutdown before escalating to `SIGKILL`.
 pub fn shutdown_blocking(timeout_ms: u32) -> SupervisorSnapshot {
     let (targets, should_offline) = {
@@ -1234,6 +1222,7 @@ pub fn shutdown_blocking(timeout_ms: u32) -> SupervisorSnapshot {
         guard.stop_requested = true;
         guard.generation += 1;
         guard.phase = "stopped".to_owned();
+        guard.registered_models.clear();
         guard.internal_port = 0;
         guard.internal_token.clear();
         guard.load_stage.clear();
@@ -1242,16 +1231,16 @@ pub fn shutdown_blocking(timeout_ms: u32) -> SupervisorSnapshot {
         guard.magpie_model_slug.clear();
         guard.magpie_error.clear();
 
-        let mut list: Vec<(i32, String)> = Vec::new();
-        if let ActiveBackend::ChildProcess { pid, engine } =
+        let mut list: Vec<i32> = Vec::new();
+        if let ActiveBackend::ChildProcess { pid } =
             std::mem::replace(&mut guard.backend, ActiveBackend::None)
         {
-            list.push((pid as i32, engine));
+            list.push(pid as i32);
         }
         if let Ok(mut pgids) = live_pgids().lock() {
-            for (pgid, engine) in pgids.drain(..) {
-                if pgid > 0 && !list.iter().any(|(existing, _)| *existing == pgid) {
-                    list.push((pgid, engine));
+            for pgid in pgids.drain(..) {
+                if pgid > 0 && !list.contains(&pgid) {
+                    list.push(pgid);
                 }
             }
         }
@@ -1260,13 +1249,8 @@ pub fn shutdown_blocking(timeout_ms: u32) -> SupervisorSnapshot {
     };
 
     let grace = Duration::from_millis(u64::from(timeout_ms));
-    for (pgid, engine) in targets {
-        let sig = if engine == "splash" {
-            libc::SIGINT
-        } else {
-            libc::SIGTERM
-        };
-        terminate_pgid_blocking(pgid, sig, grace);
+    for pgid in targets {
+        terminate_pgid_blocking(pgid, libc::SIGTERM, grace);
     }
 
     if should_offline {
@@ -1319,33 +1303,6 @@ fn find_tensa_host_binary() -> Option<PathBuf> {
         );
     }
     candidates.into_iter().find(|p| p.is_file())
-}
-
-fn find_splash_bundle_dir() -> Option<(PathBuf, String, &'static str)> {
-    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(macos_dir) = exe.parent() {
-            candidates.push((macos_dir.join("../Resources/engines/splash"), "bundled"));
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push((cwd.join("engines/splash-bundle"), "bundled"));
-    }
-    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    candidates.push((manifest_root.join("engines/splash-bundle"), "bundled"));
-    for (dir, kind) in candidates {
-        if dir.join("python/bin/python3").is_file() && dir.join("install/launcher.py").is_file() {
-            let ver = read_splash_version(&dir).unwrap_or_else(|| "1.8.2".to_owned());
-            return Some((dir, ver, kind));
-        }
-    }
-    None
-}
-
-fn read_splash_version(dir: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(dir.join("release.json")).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    v.get("version").and_then(|x| x.as_str()).map(|s| s.to_owned())
 }
 
 fn tensamo_data_dir() -> PathBuf {

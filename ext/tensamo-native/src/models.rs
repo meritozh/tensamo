@@ -1,4 +1,4 @@
-//! Local model discovery from Hugging Face cache and Splash model library.
+//! Local model discovery from Hugging Face cache for Tensa-compatible checkpoints.
 
 use std::{
     fs,
@@ -37,7 +37,7 @@ pub struct LocalModelInfo {
     pub has_vision: bool,
     /// Whether MTP (multi-token prediction) weights are present.
     pub has_mtp: bool,
-    /// Compatible engines: `"tensa"` and/or `"splash"`.
+    /// Compatible engines (`["tensa"]` when supported by Tensa).
     pub supported_engines: Vec<String>,
     /// Compatibility note (empty when fully supported by real engines).
     pub compatibility_note: String,
@@ -443,6 +443,47 @@ fn clean_model_name(repo: &str) -> String {
     s
 }
 
+pub fn model_capability(arch: &str, id: &str) -> &'static str {
+    let a = arch.to_ascii_lowercase();
+    let r = id.to_ascii_lowercase();
+    if a.contains("cohere_asr")
+        || a.contains("cohere-asr")
+        || a.contains("cohere_transcribe")
+        || r.contains("cohere-transcribe")
+        || r.contains("cohere_asr")
+    {
+        return "asr";
+    }
+    if a.contains("voxcpm") || a.contains("index_tts") || r.contains("voxcpm") || r.contains("indextts") {
+        return "tts";
+    }
+    if a.contains("ace_music") || r.contains("ace-music") {
+        return "music";
+    }
+    if a.contains("ltx")
+        || a.contains("wan")
+        || r.contains("ltx-2")
+        || r.contains("wan_2.2")
+        || r.contains("wan-2.2")
+        || r.contains("wan2.2")
+    {
+        return "video";
+    }
+    if a.contains("flux") || r.contains("flux.1-schnell") || r.contains("flux-schnell") {
+        return "image";
+    }
+    if a.contains("unlimited_svg") || r.contains("unlimited-svg") {
+        return "svg";
+    }
+    if a.contains("fish_realtime") || r.contains("realtime1-mini") || r.contains("fish-realtime") {
+        return "realtime";
+    }
+    if a.contains("strands_decider") || r.contains("strands-decider") {
+        return "decide";
+    }
+    "chat"
+}
+
 fn classify_engines(arch: &str, format: &str, repo: &str) -> (Vec<String>, String) {
     let a = arch.to_ascii_lowercase();
     let r = repo.to_ascii_lowercase();
@@ -478,34 +519,13 @@ fn classify_engines(arch: &str, format: &str, repo: &str) -> (Vec<String>, Strin
         || r.contains("realtime1-mini")
         || r.contains("strands-decider");
     let tensa_ok = is_tensa_family && format == "mlx";
-    // Splash supports Qwen3.5/3.6/3.8/4, Flint, Inkling2 in GGUF or MLX.
-    let splash_ok = a.contains("qwen3_5")
-        || a.contains("qwen35")
-        || a.contains("qwen4")
-        || a.contains("flint")
-        || a.contains("inkling")
-        || r.contains("qwen3.6")
-        || r.contains("qwen3.8")
-        || r.contains("qwen4")
-        || r.contains("flint")
-        || r.contains("inkling")
-        || r.contains("bonsai");
 
     if tensa_ok {
         engines.push("tensa".to_owned());
     }
-    if splash_ok {
-        engines.push("splash".to_owned());
-    }
 
-    let note = if !tensa_ok && !splash_ok {
-        format!(
-            "Architecture '{arch}' ({format}) is not natively supported by Tensa or Splash yet."
-        )
-    } else if !tensa_ok {
-        "Supported natively by Splash (Tensa uses safetensors/MLX checkpoints for its supported model families).".to_owned()
-    } else if !splash_ok {
-        "Supported natively by Tensa (Splash does not support this architecture).".to_owned()
+    let note = if !tensa_ok {
+        format!("Architecture '{arch}' ({format}) is not supported by Tensa (requires MLX/safetensors Tensa checkpoint).")
     } else {
         String::new()
     };

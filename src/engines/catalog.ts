@@ -1,6 +1,6 @@
 import type { LocalModelInfo } from "tensamo-native";
 
-export type EngineId = "tensa" | "splash";
+export type EngineId = "tensa";
 
 export interface ModelDescriptor {
   id: string;
@@ -11,7 +11,7 @@ export interface ModelDescriptor {
   architecture: string;
   /** Primary inference capability ("chat" by default, or media/audio/routing capability). */
   capability?: "chat" | "asr" | "tts" | "music" | "video" | "image" | "svg" | "realtime" | "decide";
-  /** Parameter summary e.g. "35B · 3B active" or "27B dense". */
+  /** Parameter summary e.g. "35B · 3B active" or "8B · 4B effective". */
   paramsLabel: string;
   totalParamsB: number;
   activeParamsB: number;
@@ -22,8 +22,6 @@ export interface ModelDescriptor {
   streamedBytes: number;
   /** Vision projector bytes (0 if text-only). */
   visionBytes: number;
-  /** Default draft model in-memory bytes (for Splash DFlash2). */
-  draftBytes: number;
   nativeContext: number;
   maxContext: number;
   kvElementsPerToken: number;
@@ -39,7 +37,7 @@ export interface ModelDescriptor {
   compatibilityNote?: string;
 }
 
-/** Curated first-class models supported by Tensa and/or Splash (metadata only — never auto-downloaded). */
+/** Curated first-class Tensa MLX models (metadata only — never auto-downloaded). */
 export const CURATED_MODELS: ModelDescriptor[] = [
   {
     id: "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
@@ -55,134 +53,13 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     sizeBytes: 29.8e9,
     streamedBytes: 10.2e9,
     visionBytes: 0,
-    draftBytes: 1.3e9,
     nativeContext: 262_144,
     maxContext: 1_048_576,
     kvElementsPerToken: 16_384,
     hasVision: false,
     hasMtp: true,
     hasPle: true,
-    supportedEngines: ["tensa", "splash"],
-    isLocal: false,
-  },
-  {
-    id: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M",
-    name: "Qwen4-35B-A3B",
-    owner: "unsloth",
-    variant: "UD-Q4_K_M",
-    format: "gguf",
-    architecture: "qwen4",
-    paramsLabel: "35B · 3B active (MoE+PLE)",
-    totalParamsB: 35,
-    activeParamsB: 3.2,
-    isMoe: true,
-    sizeBytes: 34.5e9,
-    streamedBytes: 11.5e9,
-    visionBytes: 1.1e9,
-    draftBytes: 1.3e9,
-    nativeContext: 262_144,
-    maxContext: 1_048_576,
-    kvElementsPerToken: 16_384,
-    hasVision: true,
-    hasMtp: false,
-    hasPle: true,
-    supportedEngines: ["splash"],
-    isLocal: false,
-  },
-  {
-    id: "unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M",
-    name: "Qwen3.6-35B-A3B",
-    owner: "unsloth",
-    variant: "UD-Q4_K_M",
-    format: "gguf",
-    architecture: "qwen3_5_moe",
-    paramsLabel: "35B · 3B active (MoE)",
-    totalParamsB: 35,
-    activeParamsB: 3.0,
-    isMoe: true,
-    sizeBytes: 22.1e9,
-    streamedBytes: 0,
-    visionBytes: 0.9e9,
-    draftBytes: 1.1e9,
-    nativeContext: 262_144,
-    maxContext: 1_048_576,
-    kvElementsPerToken: 16_384,
-    hasVision: true,
-    hasMtp: false,
-    hasPle: false,
-    supportedEngines: ["splash"],
-    isLocal: false,
-  },
-  {
-    id: "unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M",
-    name: "Qwen3.8-27B",
-    owner: "unsloth",
-    variant: "UD-Q4_K_M",
-    format: "gguf",
-    architecture: "qwen3_5",
-    paramsLabel: "27B dense",
-    totalParamsB: 27,
-    activeParamsB: 27,
-    isMoe: false,
-    sizeBytes: 18.6e9,
-    streamedBytes: 0,
-    visionBytes: 0.9e9,
-    draftBytes: 1.2e9,
-    nativeContext: 262_144,
-    maxContext: 1_048_576,
-    kvElementsPerToken: 24_576,
-    hasVision: true,
-    hasMtp: false,
-    hasPle: false,
-    supportedEngines: ["splash"],
-    isLocal: false,
-  },
-  {
-    id: "unsloth/flint-GGUF:UD-Q4_K_XL",
-    name: "Flint",
-    owner: "unsloth",
-    variant: "UD-Q4_K_XL",
-    format: "gguf",
-    architecture: "flint",
-    paramsLabel: "32B dense",
-    totalParamsB: 32,
-    activeParamsB: 32,
-    isMoe: false,
-    sizeBytes: 24.4e9,
-    streamedBytes: 0,
-    visionBytes: 0,
-    draftBytes: 1.2e9,
-    nativeContext: 262_144,
-    maxContext: 262_144,
-    kvElementsPerToken: 24_576,
-    hasVision: false,
-    hasMtp: false,
-    hasPle: false,
-    supportedEngines: ["splash"],
-    isLocal: false,
-  },
-  {
-    id: "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M",
-    name: "Inkling-2-Mini",
-    owner: "unsloth",
-    variant: "UD-Q4_K_M",
-    format: "gguf",
-    architecture: "inkling2",
-    paramsLabel: "22B · 1M native ctx",
-    totalParamsB: 22,
-    activeParamsB: 22,
-    isMoe: false,
-    sizeBytes: 16.2e9,
-    streamedBytes: 0,
-    visionBytes: 0.8e9,
-    draftBytes: 1.0e9,
-    nativeContext: 262_144,
-    maxContext: 1_010_000,
-    kvElementsPerToken: 16_384,
-    hasVision: true,
-    hasMtp: false,
-    hasPle: false,
-    supportedEngines: ["splash"],
+    supportedEngines: ["tensa"],
     isLocal: false,
   },
   {
@@ -199,7 +76,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     sizeBytes: 6_574_700_807,
     streamedBytes: 0,
     visionBytes: 338_662_272,
-    draftBytes: 0,
     nativeContext: 131_072,
     maxContext: 131_072,
     // Of 42 layers, 18 share KV. Four full and 20 sliding layers store K and V.
@@ -226,7 +102,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     sizeBytes: 1_250_000_000,
     streamedBytes: 0,
     visionBytes: 0,
-    draftBytes: 0,
     nativeContext: 4_096,
     maxContext: 4_096,
     kvElementsPerToken: 0,
@@ -251,7 +126,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     sizeBytes: 1_400_000_000,
     streamedBytes: 0,
     visionBytes: 0,
-    draftBytes: 0,
     nativeContext: 4_096,
     maxContext: 4_096,
     kvElementsPerToken: 0,
@@ -276,7 +150,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     sizeBytes: 3_500_000_000,
     streamedBytes: 0,
     visionBytes: 0,
-    draftBytes: 0,
     nativeContext: 4_096,
     maxContext: 4_096,
     kvElementsPerToken: 0,
@@ -301,7 +174,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     sizeBytes: 5_700_000_000,
     streamedBytes: 0,
     visionBytes: 0,
-    draftBytes: 0,
     nativeContext: 18_432,
     maxContext: 18_432,
     kvElementsPerToken: 0,
@@ -326,7 +198,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     sizeBytes: 7_200_000_000,
     streamedBytes: 0,
     visionBytes: 0,
-    draftBytes: 0,
     nativeContext: 4_096,
     maxContext: 4_096,
     kvElementsPerToken: 0,
@@ -351,7 +222,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     sizeBytes: 24_000_000_000,
     streamedBytes: 0,
     visionBytes: 0,
-    draftBytes: 0,
     nativeContext: 512,
     maxContext: 512,
     kvElementsPerToken: 0,
@@ -376,7 +246,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     sizeBytes: 9_000_000_000,
     streamedBytes: 0,
     visionBytes: 0,
-    draftBytes: 0,
     nativeContext: 32_768,
     maxContext: 32_768,
     kvElementsPerToken: 0,
@@ -438,10 +307,8 @@ export function normalizeCustomModelId(raw: string): string | null {
   let text = raw.trim();
   if (!text) return null;
 
-  // Strip query strings / fragments first.
   text = text.split(/[?#]/, 1)[0].trim();
 
-  // Strip known Hub URL prefixes so pasted browser links work seamlessly.
   const urlMatch = text.match(
     /^https?:\/\/(?:www\.)?(?:huggingface\.co|hf-mirror\.com|modelscope\.cn\/models)\/(.+)$/i,
   );
@@ -453,7 +320,6 @@ export function normalizeCustomModelId(raw: string): string | null {
 
   text = text.replace(/^\/+|\/+$/g, "");
 
-  // Optional `:quant` suffix (e.g. `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`).
   const colonIdx = text.indexOf(":");
   if (colonIdx !== -1 && text.indexOf(":", colonIdx + 1) !== -1) {
     return null;
@@ -505,33 +371,15 @@ export function createCustomModelDescriptor(id: string): ModelDescriptor {
   else if (lower.includes("realtime1-mini") || lower.includes("fish-realtime")) architecture = "fish_realtime";
   else if (lower.includes("gemma-4") || lower.includes("gemma4")) architecture = "gemma4";
   else if (lower.includes("qwen4")) architecture = "qwen4";
-  else if (
-    lower.includes("qwen3.5") ||
-    lower.includes("qwen3.6") ||
-    lower.includes("qwen3_5") ||
-    lower.includes("qwen3-5")
-  ) {
-    architecture = isMoe ? "qwen3_5_moe" : "qwen3_5";
-  } else if (lower.includes("flint")) architecture = "flint";
-  else if (lower.includes("inkling")) architecture = "inkling2";
 
   const capability = modelCapability({ architecture, id });
   const isAsr = capability === "asr";
   const isMedia = capability !== "chat";
-  let supportedEngines: EngineId[];
-  if (format === "gguf") supportedEngines = ["splash"];
-  else if (isMedia || architecture === "gemma4") supportedEngines = ["tensa"];
-  else if (architecture === "qwen4") supportedEngines = ["tensa", "splash"];
-  else if (
-    architecture === "qwen3_5_moe" ||
-    architecture === "qwen3_5" ||
-    architecture === "flint" ||
-    architecture === "inkling2"
-  ) {
-    supportedEngines = ["splash"];
-  } else {
-    supportedEngines = ["splash", "tensa"];
-  }
+  const supportedEngines: EngineId[] = format === "gguf" ? [] : ["tensa"];
+  const compatibilityNote =
+    format === "gguf"
+      ? "Tensa requires safetensors/MLX checkpoints (GGUF is not supported)."
+      : undefined;
 
   const paramMatch = lower.match(/(\d+(?:\.\d+)?)b(?![a-z0-9])/);
   const totalParamsB = isAsr
@@ -609,7 +457,6 @@ export function createCustomModelDescriptor(id: string): ModelDescriptor {
     sizeBytes,
     streamedBytes: hasPle ? totalParamsB * 0.28e9 : 0,
     visionBytes: hasVision ? 0.8e9 : 0,
-    draftBytes: format === "gguf" ? 1.1e9 : 0,
     nativeContext: isMedia ? 4_096 : 131_072,
     maxContext: isMedia ? 4_096 : 262_144,
     kvElementsPerToken: isMedia ? 0 : 16_384,
@@ -619,6 +466,7 @@ export function createCustomModelDescriptor(id: string): ModelDescriptor {
     supportedEngines,
     isLocal: false,
     isCustom: true,
+    compatibilityNote,
   };
 }
 
@@ -629,13 +477,10 @@ export function mergeLocalAndCatalog(
   const out: ModelDescriptor[] = [];
   const seen = new Set<string>();
 
-  // Put discovered local models first so the user sees what is already on their Mac immediately.
   for (const lm of localModels) {
     seen.add(lm.id);
     const curated = CURATED_MODELS.find((cm) => cm.id === lm.id);
-    const engines = lm.supportedEngines.filter(
-      (e): e is EngineId => e === "tensa" || e === "splash",
-    );
+    const engines = lm.supportedEngines.filter((e): e is EngineId => e === "tensa");
     const lower = lm.id.toLowerCase();
     const isMoe = curated ? curated.isMoe : lower.includes("a3b") || lower.includes("moe");
     const hasPle = curated ? curated.hasPle : lower.includes("qwen4");
@@ -649,7 +494,13 @@ export function mergeLocalAndCatalog(
       id: lm.id,
       name: curated ? curated.name : lm.name,
       owner: lm.owner || curated?.owner || "",
-      variant: curated ? curated.variant : isAsr ? "BF16 · ASR" : isMedia ? capability.toUpperCase() : lm.variant,
+      variant: curated
+        ? curated.variant
+        : isAsr
+          ? "BF16 · ASR"
+          : isMedia
+            ? capability.toUpperCase()
+            : lm.variant,
       format:
         lm.format === "mlx" || lm.format === "gguf"
           ? lm.format
@@ -686,7 +537,6 @@ export function mergeLocalAndCatalog(
               ? Math.round(lm.sizeBytes * 0.3)
               : 0,
       visionBytes: curated ? curated.visionBytes : lm.hasVision ? 0.6e9 : 0,
-      draftBytes: curated ? curated.draftBytes : 0.9e9,
       nativeContext,
       maxContext: curated
         ? Math.max(lm.nativeContext || 0, curated.maxContext)

@@ -1,10 +1,14 @@
-//! Tensamo's tensa engine host.
+//! Tensamo's multi-model tensa engine host.
 //!
-//! It links tensa (github.com/meritozh/tensa, branch `dev`) as a library, with no `tensa` CLI
-//! involved, and serves one Qwen4 or Gemma 4 checkpoint through tensa's own OpenAI- and
-//! Anthropic-compatible router. Tensamo starts it as a child process. That keeps an engine crash
-//! away from the menu-bar app and lets the engine run as an optimized build even while the app runs
-//! as a debug build.
+//! Links tensa (github.com/meritozh/tensa, branch `dev`) as a Rust library with no external
+//! `tensa` CLI involved, and serves ALL locally installed Tensa-compatible checkpoints through
+//! one resident process backed by a single shared [`tensa_runtime::ModelManager`]:
+//! - Simultaneous multi-model GPU residency within the shared Metal working-set budget
+//! - On-demand singleflight auto-load on first request (0 GB standby when `--preload` is omitted)
+//! - Per-model idle TTL auto-unload + memory-budget LRU eviction
+//! - Multi-model chat routing across any number of Qwen4 and Gemma 4 checkpoints
+//! - Native ASR, TTS, Music, Video, Image, SVG, Decide, and Realtime routing
+//! - Uniform loopback Bearer token authentication (`TENSAMO_API_KEY`)
 //!
 //! Protocol with Tensamo: every line on stdout is one JSON event
 //! (`{"event":"downloading"|"listening"|"loading"|"ready"|"error"|"stopped", ...}`); logs go to stderr.
@@ -13,6 +17,7 @@
 mod hub;
 
 use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
     io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -24,14 +29,25 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{DefaultBodyLimit, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
 use clap::{Args, Parser, Subcommand};
-use secrecy::SecretString;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tensa_core::Backend;
 use tensa_runtime::{ArtifactStore, BackendMemoryDriver, JobManager, ModelManager, RuntimeConfig};
 use tensa_server::{ShutdownSignal, TensaServerState};
+use tower::ServiceExt;
 
 const GIB: u64 = 1024 * 1024 * 1024;
+const DEFAULT_MAX_BODY_BYTES: usize = 128 * 1024 * 1024;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Parser)]
@@ -45,7 +61,7 @@ struct Cli {
 enum Command {
     /// Prints this Mac's GPU as tensa sees it, as one JSON object.
     Hardware,
-    /// Serves any supported Tensa model checkpoint (LLM, multimodal, ASR, TTS, music, video, image, SVG, realtime, decide).
+    /// Serves all locally registered Tensa checkpoints through one multi-model runtime daemon.
     Serve(Box<ServeArgs>),
 }
 
@@ -57,12 +73,15 @@ struct ServeArgs {
     /// Address to bind; port 0 picks a free one (reported in the `listening` event).
     #[arg(long, default_value = "127.0.0.1:0")]
     bind: SocketAddr,
-    /// Local Qwen4 or Gemma 4 MLX checkpoint directory (optional; auto-resolved/downloaded via HF_ENDPOINT when omitted).
+    /// Optional JSON manifest listing locally installed checkpoints to register into the shared runtime.
+    #[arg(long)]
+    models_manifest: Option<PathBuf>,
+    /// Optional local checkpoint directory for `--model-id`.
     #[arg(long)]
     model_dir: Option<PathBuf>,
-    /// Model id the API reports and accepts (also used as Hub repo ID when `--model-dir` is omitted).
-    #[arg(long, default_value = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp")]
-    model_id: String,
+    /// Optional primary/requested model ID (resolved/downloaded via HF_ENDPOINT if not in `--models-manifest`).
+    #[arg(long)]
+    model_id: Option<String>,
     /// Optional Hugging Face Hub endpoint URL (defaults to `HF_ENDPOINT` or `https://huggingface.co`).
     #[arg(long, env = "HF_ENDPOINT")]
     hf_endpoint: Option<String>,
@@ -72,10 +91,10 @@ struct ServeArgs {
     /// GPU memory budget in GiB (default: tensa's, 78% of the recommended working set).
     #[arg(long)]
     memory_budget_gib: Option<u64>,
-    /// Idle seconds before the weights are unloaded; 0 keeps them loaded.
+    /// Idle seconds before weights are unloaded; 0 keeps them loaded.
     #[arg(long, default_value_t = 0)]
     keep_alive_s: u64,
-    /// Load the weights at start instead of at the first request.
+    /// Load the primary model's weights at start instead of waiting for the first request.
     #[arg(long)]
     preload: bool,
     /// Directory for tensa's conversation and artifact stores.
@@ -116,6 +135,101 @@ enum OnOff {
 impl OnOff {
     fn get(self) -> bool {
         matches!(self, Self::On)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestModelEntry {
+    id: String,
+    dir: PathBuf,
+    #[serde(default)]
+    no_vision: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedModelEntry {
+    id: String,
+    model_dir: PathBuf,
+    tokenizer_path: Option<PathBuf>,
+    chat_template_path: Option<PathBuf>,
+    no_vision: bool,
+}
+
+#[derive(Clone)]
+struct ChatRouteEntry {
+    canonical_id: String,
+    canonical_lower: String,
+    short_lower: Option<String>,
+    router: Router,
+}
+
+#[derive(Clone)]
+struct ChatDispatcher {
+    entries: Arc<Vec<ChatRouteEntry>>,
+    default_index: Option<usize>,
+    max_body_bytes: usize,
+}
+
+impl ChatDispatcher {
+    fn resolve(&self, requested: Option<&str>) -> Option<&ChatRouteEntry> {
+        let raw = requested.map(str::trim).filter(|s| !s.is_empty());
+        let Some(raw) = raw else {
+            return self.default_index.and_then(|idx| self.entries.get(idx));
+        };
+        let stripped = strip_tensamo_prefix(raw);
+        let lower = stripped.to_ascii_lowercase();
+
+        // 1. Exact canonical match
+        if let Some(found) = self.entries.iter().find(|e| e.canonical_id == stripped) {
+            return Some(found);
+        }
+        // 2. Case-insensitive canonical match
+        if let Some(found) = self.entries.iter().find(|e| e.canonical_lower == lower) {
+            return Some(found);
+        }
+        // 3. Short repo suffix match (e.g. "gemma-4-E4B-it-UD-MLX-4bit")
+        if let Some(found) = self
+            .entries
+            .iter()
+            .find(|e| e.short_lower.as_deref() == Some(lower.as_str()))
+        {
+            return Some(found);
+        }
+        // 4. Qwen4 legacy alias fallback if only one qwen4 model matches
+        if lower.contains("qwen4") {
+            let mut qwen_matches = self
+                .entries
+                .iter()
+                .filter(|e| e.canonical_lower.contains("qwen4"));
+            if let Some(first) = qwen_matches.next()
+                && qwen_matches.next().is_none()
+            {
+                return Some(first);
+            }
+        }
+        None
+    }
+
+    fn available_ids(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .map(|e| e.canonical_id.as_str())
+            .collect()
+    }
+}
+
+#[derive(Clone)]
+struct CombinedMetricsState {
+    qwen4: Arc<Vec<Arc<tensa_server::qwen4::metrics::ServerMetrics>>>,
+    gemma4: Arc<Vec<Arc<tensa_server::gemma4::Gemma4Metrics>>>,
+}
+
+fn strip_tensamo_prefix(raw: &str) -> &str {
+    if raw.len() > 8 && raw[..8].eq_ignore_ascii_case("tensamo/") {
+        &raw[8..]
+    } else {
+        raw
     }
 }
 
@@ -173,6 +287,22 @@ fn hardware() -> Result<()> {
     Ok(())
 }
 
+fn load_manifest_entries(path: &Path) -> Result<Vec<ManifestModelEntry>> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read models manifest {}", path.display()))?;
+    let entries: Vec<ManifestModelEntry> = serde_json::from_str(&raw)
+        .with_context(|| format!("invalid JSON in models manifest {}", path.display()))?;
+    Ok(entries)
+}
+
+fn resolve_local_metadata(dir: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let tok = dir.join("tokenizer.json");
+    let tokenizer_path = tok.is_file().then_some(tok);
+    let tpl = dir.join("chat_template.jinja");
+    let chat_template_path = tpl.is_file().then_some(tpl);
+    (tokenizer_path, chat_template_path)
+}
+
 async fn serve(args: ServeArgs) -> Result<()> {
     let shutdown_slot: Arc<Mutex<Option<ShutdownSignal>>> = Arc::new(Mutex::new(None));
     let early_cancel = Arc::new(tokio::sync::Notify::new());
@@ -209,47 +339,95 @@ async fn serve(args: ServeArgs) -> Result<()> {
         sig_cancel.notify_waiters();
     });
 
-    let mut hub_cfg = hub::HubConfig::from_env(args.hf_endpoint.clone(), args.offline);
-    let model_id_for_progress = args.model_id.clone();
-    hub_cfg.progress = Some(Arc::new(move |p| {
-        emit(
-            "downloading",
-            json!({
-                "model": model_id_for_progress,
-                "repo": p.repo_id,
-                "file": p.file,
-                "fileIndex": p.file_index,
-                "totalFiles": p.total_files,
-                "downloadedBytes": p.batch_bytes,
-                "totalBytes": p.batch_total_bytes,
-            }),
-        );
-    }));
+    let mut entries: Vec<ResolvedModelEntry> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
 
-    let resolved = tokio::select! {
-        res = hub::resolve_or_download(args.model_dir.as_deref(), &args.model_id, &hub_cfg) => {
-            res.with_context(|| format!("cannot resolve model `{}`", args.model_id))?
-        }
-        () = async {
-            if early_cancelled.load(Ordering::SeqCst) {
-                return;
+    // 1. Load all locally installed checkpoints from `--models-manifest` (if provided).
+    if let Some(manifest_path) = args.models_manifest.as_deref() {
+        let manifest = load_manifest_entries(manifest_path)?;
+        for item in manifest {
+            let id = item.id.trim().to_owned();
+            if id.is_empty() || !seen_ids.insert(id.clone()) {
+                continue;
             }
-            early_cancel.notified().await;
-        } => {
-            early_signal_task.abort();
-            tracing::info!("cancelled during model resolve/download; exiting");
-            emit("stopped", json!({}));
-            return Ok(());
+            if !item.dir.is_dir() {
+                tracing::warn!(model_id = %id, dir = %item.dir.display(), "skipping missing local model directory");
+                continue;
+            }
+            let (tokenizer_path, chat_template_path) = resolve_local_metadata(&item.dir);
+            entries.push(ResolvedModelEntry {
+                id,
+                model_dir: item.dir,
+                tokenizer_path,
+                chat_template_path,
+                no_vision: item.no_vision.unwrap_or(args.no_vision),
+            });
         }
-    };
-    let model_dir = resolved.model_dir;
-    let tokenizer = resolved.tokenizer_path;
-    let template = resolved.chat_template_path;
+    }
+
+    // 2. If an explicit `--model-id` was requested and isn't already in the manifest,
+    //    resolve/download it via Hub (supports "Download & Start" for remote models).
+    let primary_model_id = args
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if let Some(ref req_id) = primary_model_id
+        && !seen_ids.contains(req_id)
+    {
+        let mut hub_cfg = hub::HubConfig::from_env(args.hf_endpoint.clone(), args.offline);
+        let model_id_for_progress = req_id.clone();
+        hub_cfg.progress = Some(Arc::new(move |p| {
+            emit(
+                "downloading",
+                json!({
+                    "model": model_id_for_progress,
+                    "repo": p.repo_id,
+                    "file": p.file,
+                    "fileIndex": p.file_index,
+                    "totalFiles": p.total_files,
+                    "downloadedBytes": p.batch_bytes,
+                    "totalBytes": p.batch_total_bytes,
+                }),
+            );
+        }));
+
+        let resolved = tokio::select! {
+            res = hub::resolve_or_download(args.model_dir.as_deref(), req_id, &hub_cfg) => {
+                res.with_context(|| format!("cannot resolve model `{req_id}`"))?
+            }
+            () = async {
+                if early_cancelled.load(Ordering::SeqCst) {
+                    return;
+                }
+                early_cancel.notified().await;
+            } => {
+                early_signal_task.abort();
+                tracing::info!("cancelled during model resolve/download; exiting");
+                emit("stopped", json!({}));
+                return Ok(());
+            }
+        };
+        seen_ids.insert(req_id.clone());
+        entries.push(ResolvedModelEntry {
+            id: req_id.clone(),
+            model_dir: resolved.model_dir,
+            tokenizer_path: resolved.tokenizer_path,
+            chat_template_path: resolved.chat_template_path,
+            no_vision: args.no_vision,
+        });
+    }
 
     let backend = Arc::new(tensa::DefaultBackend::open().context("no usable GPU")?);
     let driver = Arc::new(BackendMemoryDriver::new(Arc::clone(&backend)));
     // A keep-alive of 0 means "never unload": tensa's own default unloads after 300 s idle.
-    let keep_alive = if args.keep_alive_s == 0 { Duration::MAX } else { Duration::from_secs(args.keep_alive_s) };
+    let keep_alive = if args.keep_alive_s == 0 {
+        Duration::MAX
+    } else {
+        Duration::from_secs(args.keep_alive_s)
+    };
     let models = ModelManager::new(
         driver,
         RuntimeConfig {
@@ -269,130 +447,274 @@ async fn serve(args: ServeArgs) -> Result<()> {
         .with_context(|| format!("cannot bind {}", args.bind))?;
     let addr = listener.local_addr()?;
 
-    let family = detect_model_family(&model_dir, &args.model_id)?;
-    let mut extensions = tensa_server::RouterExtensions::default();
-    let mut preload_id = args.model_id.clone();
-    let capabilities = match family.as_str() {
-        "gemma4" => {
-            register_gemma4(
-                Arc::clone(&backend),
-                &models,
-                &mut state,
-                &args,
-                &model_dir,
-            )?;
-            vec!["chat".to_owned()]
-        }
-        "cohere-asr" => {
-            register_cohere_asr(Arc::clone(&backend), &models, &args, &model_dir);
-            vec!["asr".to_owned()]
-        }
-        "voxcpm" => {
-            register_voxcpm(Arc::clone(&backend), &models, &args, &model_dir);
-            vec!["tts".to_owned()]
-        }
-        "index-tts" => {
-            register_indextts(Arc::clone(&backend), &models, &args, &model_dir);
-            vec!["tts".to_owned()]
-        }
-        "ace-music" => {
-            register_ace_music(Arc::clone(&backend), &models, &args, &model_dir);
-            vec!["music".to_owned()]
-        }
-        "ltx" => {
-            register_ltx(Arc::clone(&backend), &models, &args, &model_dir);
-            vec!["video".to_owned()]
-        }
-        "wan" => {
-            register_wan(
-                Arc::clone(&backend),
-                &models,
-                &args,
-                &model_dir,
-                tokenizer.clone(),
-            );
-            vec!["video".to_owned()]
-        }
-        "flux-schnell" => {
-            register_flux(Arc::clone(&backend), &models, &args, &model_dir);
-            vec!["image".to_owned()]
-        }
-        "unlimited-svg" => {
-            register_unlimited_svg(Arc::clone(&backend), &models, &args, &model_dir);
-            vec!["svg".to_owned()]
-        }
-        "strands-decider" => {
-            let mut reg = tensa_server::PluginRegistry::new();
-            reg.push(Box::new(tensa_server::decide::StrandsDeciderPlugin::new(
-                Arc::clone(&backend),
-                Some(model_dir.clone()),
-                args.model_id.clone(),
-            )));
-            let mut ctx = tensa_server::PluginContext {
-                models: &models,
-                server_state: &mut state,
-                data_dir: &args.data_dir,
-                default_keep_alive_s: args.keep_alive_s,
-            };
-            let applied = reg.register_all(&mut ctx).map_err(anyhow::Error::msg)?;
-            if let Some(first) = applied.registered_models.first() {
-                preload_id = first.clone();
+    let mut chat_entries: Vec<ChatRouteEntry> = Vec::new();
+    let mut qwen4_metrics: Vec<Arc<tensa_server::qwen4::metrics::ServerMetrics>> = Vec::new();
+    let mut gemma4_metrics: Vec<Arc<tensa_server::gemma4::Gemma4Metrics>> = Vec::new();
+    let mut capabilities_set: BTreeSet<String> = BTreeSet::new();
+    let mut registered_ids: Vec<String> = Vec::new();
+    let mut plugin_reg = tensa_server::PluginRegistry::new();
+    let mut decider_registered = false;
+    let mut fish_atd_dir: Option<PathBuf> = None;
+    let mut fish_thinker_dir: Option<PathBuf> = None;
+    let mut max_body_bytes = DEFAULT_MAX_BODY_BYTES;
+    let mut primary_preload_id: Option<String> = None;
+
+    for entry in &entries {
+        let is_primary = primary_model_id.as_deref() == Some(entry.id.as_str());
+        let family = match detect_model_family(&entry.model_dir, &entry.id) {
+            Ok(f) => f,
+            Err(err) => {
+                if is_primary && entries.len() == 1 {
+                    return Err(err);
+                }
+                tracing::warn!(model_id = %entry.id, error = %err, "skipping unsupported local checkpoint");
+                continue;
             }
-            extensions = applied.extensions;
-            if applied.advertised_capabilities.is_empty() {
-                vec!["decide".to_owned()]
-            } else {
-                applied.advertised_capabilities
+        };
+
+        match family.as_str() {
+            "gemma4" => {
+                let app_state = register_gemma4(
+                    Arc::clone(&backend),
+                    &models,
+                    &entry.id,
+                    &entry.model_dir,
+                    entry.no_vision,
+                );
+                max_body_bytes = max_body_bytes.max(app_state.config.max_body_bytes);
+                gemma4_metrics.push(Arc::clone(&app_state.metrics));
+                chat_entries.push(build_chat_route_entry(
+                    &entry.id,
+                    tensa_server::gemma4::build_chat_v1_router(app_state),
+                ));
+                capabilities_set.insert("chat".to_owned());
+                registered_ids.push(entry.id.clone());
+                if is_primary {
+                    primary_preload_id = Some(entry.id.clone());
+                }
+            }
+            "qwen4" => {
+                let Some(tok) = entry.tokenizer_path.as_deref() else {
+                    if is_primary && entries.len() == 1 {
+                        anyhow::bail!(
+                            "Qwen4 model missing tokenizer.json in {}",
+                            entry.model_dir.display()
+                        );
+                    }
+                    tracing::warn!(
+                        model_id = %entry.id,
+                        dir = %entry.model_dir.display(),
+                        "skipping Qwen4 checkpoint without tokenizer.json"
+                    );
+                    continue;
+                };
+                let config = match qwen4_config(
+                    &args,
+                    &entry.id,
+                    &entry.model_dir,
+                    tok,
+                    entry.chat_template_path.clone(),
+                    addr,
+                ) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        if is_primary && entries.len() == 1 {
+                            return Err(err);
+                        }
+                        tracing::warn!(model_id = %entry.id, error = %err, "skipping invalid Qwen4 config");
+                        continue;
+                    }
+                };
+                match register_qwen4(
+                    Arc::clone(&backend),
+                    &models,
+                    config,
+                    &args,
+                    &entry.id,
+                    &entry.model_dir,
+                    tok,
+                ) {
+                    Ok(app_state) => {
+                        max_body_bytes =
+                            max_body_bytes.max(app_state.config.load().max_body_bytes);
+                        qwen4_metrics.push(Arc::clone(&app_state.metrics));
+                        chat_entries.push(build_chat_route_entry(
+                            &entry.id,
+                            tensa_server::qwen4::build_chat_v1_router(app_state),
+                        ));
+                        capabilities_set.insert("chat".to_owned());
+                        registered_ids.push(entry.id.clone());
+                        if is_primary {
+                            primary_preload_id = Some(entry.id.clone());
+                        }
+                    }
+                    Err(err) => {
+                        if is_primary && entries.len() == 1 {
+                            return Err(err);
+                        }
+                        tracing::warn!(model_id = %entry.id, error = %err, "skipping Qwen4 registration failure");
+                    }
+                }
+            }
+            "cohere-asr" => {
+                register_cohere_asr(Arc::clone(&backend), &models, &entry.id, &entry.model_dir);
+                capabilities_set.insert("asr".to_owned());
+                registered_ids.push(entry.id.clone());
+                if is_primary {
+                    primary_preload_id = Some(entry.id.clone());
+                }
+            }
+            "voxcpm" => {
+                register_voxcpm(Arc::clone(&backend), &models, &entry.id, &entry.model_dir);
+                capabilities_set.insert("tts".to_owned());
+                registered_ids.push(entry.id.clone());
+                if is_primary {
+                    primary_preload_id = Some(entry.id.clone());
+                }
+            }
+            "index-tts" => {
+                register_indextts(Arc::clone(&backend), &models, &entry.id, &entry.model_dir);
+                capabilities_set.insert("tts".to_owned());
+                registered_ids.push(entry.id.clone());
+                if is_primary {
+                    primary_preload_id = Some(entry.id.clone());
+                }
+            }
+            "ace-music" => {
+                register_ace_music(Arc::clone(&backend), &models, &entry.id, &entry.model_dir);
+                capabilities_set.insert("music".to_owned());
+                registered_ids.push(entry.id.clone());
+                if is_primary {
+                    primary_preload_id = Some(entry.id.clone());
+                }
+            }
+            "ltx" => {
+                register_ltx(Arc::clone(&backend), &models, &entry.id, &entry.model_dir);
+                capabilities_set.insert("video".to_owned());
+                registered_ids.push(entry.id.clone());
+                if is_primary {
+                    primary_preload_id = Some(entry.id.clone());
+                }
+            }
+            "wan" => {
+                register_wan(
+                    Arc::clone(&backend),
+                    &models,
+                    &entry.id,
+                    &entry.model_dir,
+                    entry.tokenizer_path.clone(),
+                );
+                capabilities_set.insert("video".to_owned());
+                registered_ids.push(entry.id.clone());
+                if is_primary {
+                    primary_preload_id = Some(entry.id.clone());
+                }
+            }
+            "flux-schnell" => {
+                register_flux(Arc::clone(&backend), &models, &entry.id, &entry.model_dir);
+                capabilities_set.insert("image".to_owned());
+                registered_ids.push(entry.id.clone());
+                if is_primary {
+                    primary_preload_id = Some(entry.id.clone());
+                }
+            }
+            "unlimited-svg" => {
+                register_unlimited_svg(Arc::clone(&backend), &models, &entry.id, &entry.model_dir);
+                capabilities_set.insert("svg".to_owned());
+                registered_ids.push(entry.id.clone());
+                if is_primary {
+                    primary_preload_id = Some(entry.id.clone());
+                }
+            }
+            "strands-decider" => {
+                if !decider_registered {
+                    plugin_reg.push(Box::new(tensa_server::decide::StrandsDeciderPlugin::new(
+                        Arc::clone(&backend),
+                        Some(entry.model_dir.clone()),
+                        entry.id.clone(),
+                    )));
+                    decider_registered = true;
+                    capabilities_set.insert("decide".to_owned());
+                } else {
+                    tracing::warn!(model_id = %entry.id, "multiple strands-decider checkpoints found; keeping first route");
+                }
+            }
+            "fish-realtime" => {
+                let lower_id = entry.id.to_ascii_lowercase();
+                if lower_id.contains("atd") {
+                    if fish_atd_dir.is_none() {
+                        fish_atd_dir = Some(entry.model_dir.clone());
+                    }
+                } else if fish_thinker_dir.is_none() {
+                    fish_thinker_dir = Some(entry.model_dir.clone());
+                }
+                capabilities_set.insert("realtime".to_owned());
+            }
+            other => {
+                tracing::warn!(model_id = %entry.id, family = %other, "skipping unrecognized family");
             }
         }
-        "fish-realtime" => {
-            let lower_id = args.model_id.to_ascii_lowercase();
-            let (atd_dir, thinker_dir) = if lower_id.contains("atd") {
-                (Some(model_dir.clone()), None)
-            } else {
-                (None, Some(model_dir.clone()))
-            };
-            let mut reg = tensa_server::PluginRegistry::new();
-            reg.push(Box::new(tensa_server::realtime::FishRealtimePlugin::new(
-                Arc::clone(&backend),
-                atd_dir,
-                thinker_dir,
-                "voxcpm2".to_owned(),
-            )));
-            let mut ctx = tensa_server::PluginContext {
-                models: &models,
-                server_state: &mut state,
-                data_dir: &args.data_dir,
-                default_keep_alive_s: args.keep_alive_s,
-            };
-            let applied = reg.register_all(&mut ctx).map_err(anyhow::Error::msg)?;
-            if let Some(first) = applied.registered_models.first() {
-                preload_id = first.clone();
-            }
-            extensions = applied.extensions;
-            if applied.advertised_capabilities.is_empty() {
-                vec!["realtime".to_owned()]
-            } else {
-                applied.advertised_capabilities
-            }
-        }
-        _ => {
-            let tok = tokenizer
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("Qwen4 model missing tokenizer.json in {}", model_dir.display()))?;
-            let config = qwen4_config(&args, &model_dir, tok, template, addr)?;
-            register_qwen4(
-                Arc::clone(&backend),
-                &models,
-                &mut state,
-                config,
-                &args,
-                &model_dir,
-                tok,
-            )?;
-            vec!["chat".to_owned()]
-        }
+    }
+
+    if fish_atd_dir.is_some() || fish_thinker_dir.is_some() {
+        plugin_reg.push(Box::new(tensa_server::realtime::FishRealtimePlugin::new(
+            Arc::clone(&backend),
+            fish_atd_dir,
+            fish_thinker_dir,
+            "voxcpm2".to_owned(),
+        )));
+    }
+
+    let mut ctx = tensa_server::PluginContext {
+        models: &models,
+        server_state: &mut state,
+        data_dir: &args.data_dir,
+        default_keep_alive_s: args.keep_alive_s,
     };
+    let applied = plugin_reg.register_all(&mut ctx).map_err(anyhow::Error::msg)?;
+    for id in applied.registered_models {
+        if !registered_ids.contains(&id) {
+            registered_ids.push(id.clone());
+        }
+        if primary_preload_id.is_none() {
+            primary_preload_id = Some(id);
+        }
+    }
+    for cap in applied.advertised_capabilities {
+        capabilities_set.insert(cap);
+    }
+    let mut extensions = applied.extensions;
+    if let Some(ext_max) = extensions.max_body_bytes {
+        max_body_bytes = max_body_bytes.max(ext_max);
+    }
+    extensions.max_body_bytes = Some(max_body_bytes);
+
+    // Mount unified multi-model chat dispatcher if at least one chat model is registered.
+    if !chat_entries.is_empty() {
+        let default_index = primary_model_id
+            .as_deref()
+            .and_then(|pid| chat_entries.iter().position(|e| e.canonical_id == pid))
+            .or(Some(0));
+        let dispatcher = ChatDispatcher {
+            entries: Arc::new(chat_entries),
+            default_index,
+            max_body_bytes,
+        };
+        extensions
+            .v1_routers
+            .push(build_multi_chat_v1_router(dispatcher));
+    }
+
+    // Mount aggregated Prometheus `/metrics` across all registered chat instances.
+    let metrics_state = CombinedMetricsState {
+        qwen4: Arc::new(qwen4_metrics),
+        gemma4: Arc::new(gemma4_metrics),
+    };
+    extensions.root_routers.push(
+        Router::new()
+            .route("/metrics", get(combined_metrics_handler))
+            .with_state(metrics_state),
+    );
 
     let shutdown = state.shutdown_signal();
     if let Ok(mut slot) = shutdown_slot.lock() {
@@ -408,15 +730,31 @@ async fn serve(args: ServeArgs) -> Result<()> {
         emit("stopped", json!({}));
         return Ok(());
     }
+
     let watchdog = models.spawn_watchdog();
-    let router = tensa_server::build_unified_router_with_extensions(state, extensions, None);
+    let api_key = std::env::var("TENSAMO_API_KEY")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let mut router = tensa_server::build_unified_router_with_extensions(state, extensions, None);
+    if let Some(expected_key) = api_key {
+        let expected = Arc::new(expected_key);
+        router = router.layer(middleware::from_fn_with_state(expected, auth_middleware));
+    }
+
+    let capabilities: Vec<String> = capabilities_set.into_iter().collect();
+    let advertised_primary = primary_model_id
+        .clone()
+        .or_else(|| registered_ids.first().cloned())
+        .unwrap_or_default();
+
     emit(
         "listening",
         json!({
             "addr": addr.to_string(),
             "port": addr.port(),
-            "model": args.model_id,
-            "family": family,
+            "model": advertised_primary,
+            "models": registered_ids,
             "capabilities": capabilities,
         }),
     );
@@ -426,25 +764,38 @@ async fn serve(args: ServeArgs) -> Result<()> {
         router,
         None,
         capabilities,
-        args.model_id.clone(),
+        advertised_primary.clone(),
         shutdown.clone(),
     ));
 
-    if args.preload {
-        emit("loading", json!({ "model": args.model_id }));
+    let preload_target = primary_preload_id.or_else(|| registered_ids.first().cloned());
+    if args.preload
+        && let Some(target_id) = preload_target
+    {
+        emit("loading", json!({ "model": target_id }));
         let started = Instant::now();
-        let opts = tensa_runtime::AcquireOptions { keep_alive: Some(keep_alive), pin: args.keep_alive_s == 0 };
+        let opts = tensa_runtime::AcquireOptions {
+            keep_alive: Some(keep_alive),
+            pin: args.keep_alive_s == 0,
+        };
         let preload_outcome = tokio::select! {
-            res = models.preload(&preload_id, opts) => Some(res),
+            res = models.preload(&target_id, opts) => Some(res),
             () = shutdown.wait() => None,
         };
         match preload_outcome {
             Some(Ok(_)) => emit(
                 "ready",
-                json!({ "model": args.model_id, "loadSeconds": started.elapsed().as_secs_f64() }),
+                json!({
+                    "model": target_id,
+                    "models": registered_ids,
+                    "loadSeconds": started.elapsed().as_secs_f64(),
+                }),
             ),
             Some(Err(err)) => {
-                emit("error", json!({ "message": format!("cannot load {}: {err}", args.model_id) }));
+                emit(
+                    "error",
+                    json!({ "message": format!("cannot load {target_id}: {err}") }),
+                );
                 shutdown.trigger();
             }
             None => {
@@ -453,7 +804,14 @@ async fn serve(args: ServeArgs) -> Result<()> {
             }
         }
     } else {
-        emit("ready", json!({ "model": args.model_id, "lazy": true }));
+        emit(
+            "ready",
+            json!({
+                "model": advertised_primary,
+                "models": registered_ids,
+                "lazy": true,
+            }),
+        );
     }
 
     let served = server.await.context("server task")?;
@@ -463,8 +821,209 @@ async fn serve(args: ServeArgs) -> Result<()> {
     served.context("server")
 }
 
+fn build_chat_route_entry(model_id: &str, router: Router) -> ChatRouteEntry {
+    let canonical_id = model_id.trim().to_owned();
+    let canonical_lower = canonical_id.to_ascii_lowercase();
+    let short_lower = canonical_id
+        .rsplit_once('/')
+        .map(|(_, repo)| repo.to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    ChatRouteEntry {
+        canonical_id,
+        canonical_lower,
+        short_lower,
+        router,
+    }
+}
+
+fn build_multi_chat_v1_router(dispatcher: ChatDispatcher) -> Router {
+    let max_body = dispatcher.max_body_bytes;
+    Router::new()
+        .route("/chat/completions", post(dispatch_chat_request))
+        .route("/completions", post(dispatch_chat_request))
+        .route("/responses", post(dispatch_chat_request))
+        .route("/messages", post(dispatch_chat_request))
+        .route("/messages/count_tokens", post(dispatch_chat_request))
+        .layer(DefaultBodyLimit::max(max_body))
+        .with_state(dispatcher)
+}
+
+async fn dispatch_chat_request(
+    State(dispatcher): State<ChatDispatcher>,
+    request: Request,
+) -> Response {
+    #[derive(Deserialize)]
+    struct ModelPeek {
+        model: Option<String>,
+    }
+
+    let (parts, body) = request.into_parts();
+    let bytes = match axum::body::to_bytes(body, dispatcher.max_body_bytes).await {
+        Ok(b) => b,
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({
+                    "error": {
+                        "message": "Request body exceeds maximum allowed size",
+                        "type": "invalid_request_error",
+                        "code": "payload_too_large"
+                    }
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let requested_model = serde_json::from_slice::<ModelPeek>(&bytes)
+        .ok()
+        .and_then(|p| p.model);
+
+    let Some(target) = dispatcher.resolve(requested_model.as_deref()) else {
+        let req_label = requested_model.unwrap_or_else(|| "<none>".to_owned());
+        let available = dispatcher.available_ids().join(", ");
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": {
+                    "message": format!("Model `{req_label}` is not registered. Available chat models: {available}"),
+                    "type": "invalid_request_error",
+                    "code": "model_not_found"
+                }
+            })),
+        )
+            .into_response();
+    };
+
+    let forwarded = Request::from_parts(parts, Body::from(bytes));
+    match target.router.clone().oneshot(forwarded).await {
+        Ok(resp) => resp,
+        Err(infallible) => match infallible {},
+    }
+}
+
+async fn auth_middleware(
+    State(expected): State<Arc<String>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.uri().path() == "/health" {
+        return next.run(request).await;
+    }
+    let headers = request.headers();
+    let bearer_ok = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.strip_prefix("Bearer ").or_else(|| raw.strip_prefix("bearer ")))
+        .is_some_and(|tok| constant_time_eq(tok.trim().as_bytes(), expected.as_bytes()));
+    let x_api_ok = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|tok| constant_time_eq(tok.trim().as_bytes(), expected.as_bytes()));
+
+    if bearer_ok || x_api_ok {
+        return next.run(request).await;
+    }
+
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "error": {
+                "message": "Unauthorized: invalid or missing Tensamo Bearer token",
+                "type": "authentication_error",
+                "code": "unauthorized"
+            }
+        })),
+    )
+        .into_response()
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+async fn combined_metrics_handler(State(state): State<CombinedMetricsState>) -> impl IntoResponse {
+    let mut chunks = Vec::new();
+    for m in state.qwen4.iter() {
+        chunks.push(m.render_prometheus());
+    }
+    for m in state.gemma4.iter() {
+        chunks.push(m.render_prometheus());
+    }
+    let body = aggregate_prometheus_chunks(&chunks);
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+}
+
+/// Merges multiple per-model Prometheus text snapshots cleanly so flat metric readers see
+/// accurate totals for counters/in-flight/bytes and live peak values for rate/latency gauges.
+fn aggregate_prometheus_chunks(chunks: &[String]) -> String {
+    if chunks.is_empty() {
+        return String::new();
+    }
+    if chunks.len() == 1 {
+        return chunks[0].clone();
+    }
+    let mut values: BTreeMap<String, f64> = BTreeMap::new();
+    for chunk in chunks {
+        for raw in chunk.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let Some(name) = parts.next() else {
+                continue;
+            };
+            let Some(val_str) = parts.next() else {
+                continue;
+            };
+            let Ok(val) = val_str.parse::<f64>() else {
+                continue;
+            };
+            if !val.is_finite() {
+                continue;
+            }
+            let is_sum_metric = name.ends_with("_total")
+                || name.ends_with("_in_flight_requests")
+                || name.ends_with("_active_gpu_bytes")
+                || name.ends_with("_count")
+                || name.ends_with("_sum");
+            values
+                .entry(name.to_owned())
+                .and_modify(|cur| {
+                    if is_sum_metric {
+                        *cur += val;
+                    } else if val > *cur {
+                        *cur = val;
+                    }
+                })
+                .or_insert(val);
+        }
+    }
+    let mut out = String::new();
+    for (name, val) in values {
+        use std::fmt::Write as _;
+        let _ = writeln!(&mut out, "{name} {val}");
+    }
+    out
+}
+
 fn qwen4_config(
     args: &ServeArgs,
+    model_id: &str,
     model_dir: &Path,
     tokenizer: &Path,
     template: Option<PathBuf>,
@@ -488,23 +1047,22 @@ fn qwen4_config(
         cfg.apply_profile(parsed);
     }
     if let Some(bits) = &args.dense_bits {
-        cfg.dense_bits = bits.parse().map_err(|e| anyhow::anyhow!("--dense-bits {bits}: {e}"))?;
+        cfg.dense_bits = bits
+            .parse()
+            .map_err(|e| anyhow::anyhow!("--dense-bits {bits}: {e}"))?;
     }
     if let Some(resident) = args.ple_resident {
         cfg.ple_resident = resident.get();
     }
-    register_model_aliases(&mut cfg, &args.model_id);
+    register_model_aliases(&mut cfg, model_id);
     if let Some(n) = args.max_concurrency {
         cfg.max_concurrency = n.max(1);
     }
     if let Some(n) = args.max_context {
         cfg.max_context_tokens = n;
     }
-    if let Ok(key) = std::env::var("TENSAMO_API_KEY") {
-        if !key.is_empty() {
-            cfg.api_key = Some(SecretString::from(key));
-        }
-    }
+    // Outer auth_middleware enforces TENSAMO_API_KEY uniformly across all routes.
+    cfg.api_key = None;
     Ok(cfg)
 }
 
@@ -660,10 +1218,10 @@ fn detect_model_family(model_dir: &Path, model_id: &str) -> Result<String> {
 fn register_voxcpm(
     backend: Arc<tensa::DefaultBackend>,
     models: &tensa_runtime::ModelManager,
-    args: &ServeArgs,
+    model_id: &str,
     model_dir: &Path,
 ) {
-    let lower = args.model_id.to_ascii_lowercase();
+    let lower = model_id.to_ascii_lowercase();
     let estimated_bytes = if lower.contains("4bit") {
         900 * 1024 * 1024
     } else if lower.contains("bf16") {
@@ -678,7 +1236,7 @@ fn register_voxcpm(
     ));
     models.register_model(
         tensa_runtime::ModelDescriptor {
-            id: args.model_id.clone(),
+            id: model_id.to_owned(),
             family: "voxcpm".to_owned(),
             capabilities: vec![tensa_runtime::ModelCapability::Tts],
             estimated_bytes,
@@ -693,7 +1251,7 @@ fn register_voxcpm(
 fn register_indextts(
     backend: Arc<tensa::DefaultBackend>,
     models: &tensa_runtime::ModelManager,
-    args: &ServeArgs,
+    model_id: &str,
     model_dir: &Path,
 ) {
     let loader = Arc::new(tensa_server::indextts::IndexTtsLoader::new(
@@ -703,7 +1261,7 @@ fn register_indextts(
     ));
     models.register_model(
         tensa_runtime::ModelDescriptor {
-            id: args.model_id.clone(),
+            id: model_id.to_owned(),
             family: "index-tts".to_owned(),
             capabilities: vec![tensa_runtime::ModelCapability::Tts],
             estimated_bytes: 2_200 * 1024 * 1024,
@@ -718,7 +1276,7 @@ fn register_indextts(
 fn register_ace_music(
     backend: Arc<tensa::DefaultBackend>,
     models: &tensa_runtime::ModelManager,
-    args: &ServeArgs,
+    model_id: &str,
     model_dir: &Path,
 ) {
     let loader = Arc::new(tensa_server::music::AceMusicLoader::new(
@@ -729,7 +1287,7 @@ fn register_ace_music(
     ));
     models.register_model(
         tensa_runtime::ModelDescriptor {
-            id: args.model_id.clone(),
+            id: model_id.to_owned(),
             family: "ace-music".to_owned(),
             capabilities: vec![tensa_runtime::ModelCapability::Music],
             estimated_bytes: 7_200 * 1024 * 1024,
@@ -744,7 +1302,7 @@ fn register_ace_music(
 fn register_ltx(
     backend: Arc<tensa::DefaultBackend>,
     models: &tensa_runtime::ModelManager,
-    args: &ServeArgs,
+    model_id: &str,
     model_dir: &Path,
 ) {
     let loader = Arc::new(tensa_server::video::LtxLoader::new(
@@ -754,7 +1312,7 @@ fn register_ltx(
     ));
     models.register_model(
         tensa_runtime::ModelDescriptor {
-            id: args.model_id.clone(),
+            id: model_id.to_owned(),
             family: "ltx".to_owned(),
             capabilities: vec![tensa_runtime::ModelCapability::Video],
             estimated_bytes: 22 * GIB,
@@ -769,11 +1327,11 @@ fn register_ltx(
 fn register_wan(
     backend: Arc<tensa::DefaultBackend>,
     models: &tensa_runtime::ModelManager,
-    args: &ServeArgs,
+    model_id: &str,
     model_dir: &Path,
     tokenizer_path: Option<PathBuf>,
 ) {
-    let lower = args.model_id.to_ascii_lowercase();
+    let lower = model_id.to_ascii_lowercase();
     let (variant, estimated_bytes) = if lower.contains("fp8") || lower.contains("14b") {
         (Some(wan_core::WanVariant::I2vA14b), 22 * GIB)
     } else if lower.contains("5b") || lower.contains("ti2v") {
@@ -789,7 +1347,7 @@ fn register_wan(
     ));
     models.register_model(
         tensa_runtime::ModelDescriptor {
-            id: args.model_id.clone(),
+            id: model_id.to_owned(),
             family: "wan".to_owned(),
             capabilities: vec![tensa_runtime::ModelCapability::Video],
             estimated_bytes,
@@ -804,7 +1362,7 @@ fn register_wan(
 fn register_flux(
     backend: Arc<tensa::DefaultBackend>,
     models: &tensa_runtime::ModelManager,
-    args: &ServeArgs,
+    model_id: &str,
     model_dir: &Path,
 ) {
     let loader = Arc::new(tensa_server::image::FluxLoader::new(
@@ -813,7 +1371,7 @@ fn register_flux(
     ));
     models.register_model(
         tensa_runtime::ModelDescriptor {
-            id: args.model_id.clone(),
+            id: model_id.to_owned(),
             family: "flux-schnell".to_owned(),
             capabilities: vec![tensa_runtime::ModelCapability::Image],
             estimated_bytes: 24 * GIB,
@@ -828,7 +1386,7 @@ fn register_flux(
 fn register_unlimited_svg(
     backend: Arc<tensa::DefaultBackend>,
     models: &tensa_runtime::ModelManager,
-    args: &ServeArgs,
+    model_id: &str,
     model_dir: &Path,
 ) {
     let loader = Arc::new(tensa_server::svg::UnlimitedSvgLoader::new(
@@ -839,7 +1397,7 @@ fn register_unlimited_svg(
     ));
     models.register_model(
         tensa_runtime::ModelDescriptor {
-            id: args.model_id.clone(),
+            id: model_id.to_owned(),
             family: "unlimited-svg".to_owned(),
             capabilities: vec![tensa_runtime::ModelCapability::Svg],
             estimated_bytes: 4_000 * 1024 * 1024,
@@ -854,10 +1412,10 @@ fn register_unlimited_svg(
 fn register_cohere_asr(
     backend: Arc<tensa::DefaultBackend>,
     models: &tensa_runtime::ModelManager,
-    args: &ServeArgs,
+    model_id: &str,
     model_dir: &Path,
 ) {
-    let lower_id = args.model_id.to_ascii_lowercase();
+    let lower_id = model_id.to_ascii_lowercase();
     let lower_dir = model_dir.to_string_lossy().to_ascii_lowercase();
     let estimated_bytes = if lower_id.contains("nano") || lower_dir.contains("nano") {
         1_200 * 1024 * 1024
@@ -869,14 +1427,14 @@ fn register_cohere_asr(
         cohere_transcribe::Precision::Bf16,
     ));
     tracing::info!(
-        model_id = %args.model_id,
+        model_id = %model_id,
         dir = %model_dir.display(),
         estimated_mib = estimated_bytes / (1024 * 1024),
         "registered Cohere Transcribe 2 ASR model"
     );
     models.register_model(
         tensa_runtime::ModelDescriptor {
-            id: args.model_id.clone(),
+            id: model_id.to_owned(),
             family: "cohere-asr".to_owned(),
             capabilities: vec![tensa_runtime::ModelCapability::Asr],
             estimated_bytes,
@@ -891,44 +1449,42 @@ fn register_cohere_asr(
 fn register_gemma4(
     backend: Arc<tensa::DefaultBackend>,
     models: &tensa_runtime::ModelManager,
-    state: &mut TensaServerState,
-    args: &ServeArgs,
+    model_id: &str,
     model_dir: &Path,
-) -> Result<()> {
+    no_vision: bool,
+) -> tensa_server::gemma4::AppState {
     let config = tensa_server::gemma4::Config {
-        no_vision: args.no_vision,
-        model_id: args.model_id.clone(),
+        no_vision,
+        model_id: model_id.to_owned(),
         model_dir: model_dir.to_path_buf(),
-        max_body_bytes: 128 * 1024 * 1024,
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
     };
-    state.gemma_chat = Some(tensa_server::gemma4::AppState::register(
-        models.clone(),
-        config,
-        backend,
-    ));
-    Ok(())
+    tensa_server::gemma4::AppState::register(models.clone(), config, backend)
 }
 
-/// Registers the Qwen4 chat capability, as tensa's own `tensa serve` does.
+/// Registers a Qwen4 chat model with tensa's shared runtime lifecycle manager.
 fn register_qwen4(
     backend: Arc<tensa::DefaultBackend>,
     models: &ModelManager,
-    state: &mut TensaServerState,
     cfg: qwen4_rs_core::ServerConfig,
     args: &ServeArgs,
+    model_id: &str,
     model_dir: &Path,
     tokenizer_path: &Path,
-) -> Result<()> {
-    let tokenizer = qwen4_rs_tokenizer::Qwen4Tokenizer::from_files(tokenizer_path, cfg.chat_template_path.as_deref())
-        .map_err(|e| anyhow::anyhow!("cannot load {}: {e}", tokenizer_path.display()))?;
+) -> Result<tensa_server::qwen4::AppState> {
+    let tokenizer =
+        qwen4_rs_tokenizer::Qwen4Tokenizer::from_files(tokenizer_path, cfg.chat_template_path.as_deref())
+            .map_err(|e| anyhow::anyhow!("cannot load {}: {e}", tokenizer_path.display()))?;
     let guidance = qwen4_rs_tokenizer::GuidanceFactory::from_tokenizer_file(tokenizer_path, None)
         .map_err(|e| tracing::warn!(error = %e, "structured output unavailable"))
         .ok();
-    let message_end = tokenizer.encode("<|im_end|>\n").unwrap_or_else(|_| vec![248_046]);
+    let message_end = tokenizer
+        .encode("<|im_end|>\n")
+        .unwrap_or_else(|_| vec![248_046]);
     let metrics = Arc::new(tensa_server::qwen4::metrics::ServerMetrics::new());
     let working_set_gib = backend.recommended_max_working_set_bytes() as f64 / GIB as f64;
     tracing::info!(
-        model_id = %args.model_id,
+        model_id = %model_id,
         profile = ?cfg.profile,
         dense_bits = %cfg.dense_bits,
         ple_bits = %cfg.ple_bits,
@@ -948,7 +1504,7 @@ fn register_qwen4(
     ));
     models.register_model(
         tensa_runtime::ModelDescriptor {
-            id: args.model_id.clone(),
+            id: model_id.to_owned(),
             family: "qwen4".to_owned(),
             capabilities: vec![tensa_runtime::ModelCapability::Chat],
             estimated_bytes: 20 * GIB,
@@ -957,22 +1513,25 @@ fn register_qwen4(
         },
         loader,
     );
-    let store = tensa_server::qwen4::store::ConversationStore::open(&args.data_dir.join("conversations.sqlite3"))
-        .map_err(|e| tracing::warn!(error = %e, "conversation store unavailable"))
-        .ok();
+    let store =
+        tensa_server::qwen4::store::ConversationStore::open(&args.data_dir.join("conversations.sqlite3"))
+            .map_err(|e| tracing::warn!(error = %e, "conversation store unavailable"))
+            .ok();
     let rate_limiter = tensa_server::qwen4::middleware::build_rate_limiter(&cfg);
     let max_concurrency = cfg.max_concurrency.max(1);
-    state.chat = Some(tensa_server::qwen4::AppState {
+    Ok(tensa_server::qwen4::AppState {
         config: Arc::new(arc_swap::ArcSwap::from_pointee(cfg)),
-        backend: tensa_server::qwen4::ChatBackend::OnDemand { manager: models.clone(), model_id: args.model_id.clone() },
+        backend: tensa_server::qwen4::ChatBackend::OnDemand {
+            manager: models.clone(),
+            model_id: model_id.to_owned(),
+        },
         tokenizer,
         guidance,
         metrics,
         concurrency: Arc::new(tokio::sync::Semaphore::new(max_concurrency)),
         rate_limiter: Arc::new(arc_swap::ArcSwap::from_pointee(rate_limiter)),
         store,
-    });
-    Ok(())
+    })
 }
 
 /// Stops the server once Tensamo, our parent, has gone (the child is then reparented).
@@ -1004,14 +1563,13 @@ fn watch_parent(
 mod tests {
     use super::*;
 
-    #[test]
-    fn qwen4_config_registers_model_id_aliases() {
-        let model_id = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp";
-        let args = ServeArgs {
+    fn test_args(profile: Option<&str>, dense_bits: Option<&str>, ple_resident: Option<OnOff>) -> ServeArgs {
+        ServeArgs {
             no_vision: false,
             bind: "127.0.0.1:0".parse().unwrap(),
+            models_manifest: None,
             model_dir: None,
-            model_id: model_id.to_owned(),
+            model_id: None,
             hf_endpoint: None,
             offline: true,
             memory_budget_gib: None,
@@ -1020,16 +1578,23 @@ mod tests {
             data_dir: PathBuf::from("/tmp/tensamo-test"),
             mtp: None,
             mtp_depth: None,
-            profile: Some("fast".to_owned()),
-            dense_bits: Some("4".to_owned()),
-            ple_resident: Some(OnOff::Off),
+            profile: profile.map(str::to_owned),
+            dense_bits: dense_bits.map(str::to_owned),
+            ple_resident,
             max_concurrency: None,
             max_context: None,
             parent_pid: None,
-        };
+        }
+    }
+
+    #[test]
+    fn qwen4_config_registers_model_id_aliases() {
+        let model_id = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp";
+        let args = test_args(Some("fast"), Some("4"), Some(OnOff::Off));
         let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
         let cfg = qwen4_config(
             &args,
+            model_id,
             Path::new("/tmp/model"),
             Path::new("/tmp/model/tokenizer.json"),
             None,
@@ -1046,29 +1611,11 @@ mod tests {
     #[test]
     fn qwen4_compact_profile_enables_3bit_ple_and_unwired_residency() {
         let model_id = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp";
-        let args = ServeArgs {
-            no_vision: false,
-            bind: "127.0.0.1:0".parse().unwrap(),
-            model_dir: None,
-            model_id: model_id.to_owned(),
-            hf_endpoint: None,
-            offline: true,
-            memory_budget_gib: None,
-            keep_alive_s: 0,
-            preload: false,
-            data_dir: PathBuf::from("/tmp/tensamo-test"),
-            mtp: None,
-            mtp_depth: None,
-            profile: Some("compact".to_owned()),
-            dense_bits: None,
-            ple_resident: None,
-            max_concurrency: None,
-            max_context: None,
-            parent_pid: None,
-        };
+        let args = test_args(Some("compact"), None, None);
         let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
         let cfg = qwen4_config(
             &args,
+            model_id,
             Path::new("/tmp/model"),
             Path::new("/tmp/model/tokenizer.json"),
             None,
@@ -1080,6 +1627,124 @@ mod tests {
         assert_eq!(cfg.vocab_filter, qwen4_rs_core::VocabFilter::ZhEn);
         assert_eq!(cfg.lm_head_bits, qwen4_rs_core::LmHeadBits::Bits4);
         assert!(!cfg.ple_resident);
+    }
+
+    #[tokio::test]
+    async fn multi_chat_dispatcher_routes_multiple_models_and_enforces_auth() {
+        let r1 = Router::new().route(
+            "/chat/completions",
+            post(|| async { Json(json!({ "served_by": "gemma4" })) }),
+        );
+        let r2 = Router::new().route(
+            "/chat/completions",
+            post(|| async { Json(json!({ "served_by": "qwen4" })) }),
+        );
+        let dispatcher = ChatDispatcher {
+            entries: Arc::new(vec![
+                build_chat_route_entry("unsloth/gemma-4-E4B-it-UD-MLX-4bit", r1),
+                build_chat_route_entry("mlx-community/Qwen4-35B-A3B-oQ4e-mtp", r2),
+            ]),
+            default_index: Some(0),
+            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        };
+
+        let app = Router::new()
+            .route("/health", get(|| async { "ok" }))
+            .nest("/v1", build_multi_chat_v1_router(dispatcher))
+            .layer(middleware::from_fn_with_state(
+                Arc::new("sk-secret".to_owned()),
+                auth_middleware,
+            ));
+
+        // 1. /health works without auth
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 2. /v1/chat/completions rejects missing auth
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"model":"unsloth/gemma-4-E4B-it-UD-MLX-4bit"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Routes to gemma4 with tensamo/ prefix
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("authorization", "Bearer sk-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"model":"tensamo/unsloth/gemma-4-E4B-it-UD-MLX-4bit"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let val: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(val["served_by"], "gemma4");
+
+        // 4. Routes to qwen4 by exact ID
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("authorization", "Bearer sk-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"model":"mlx-community/Qwen4-35B-A3B-oQ4e-mtp"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let val: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(val["served_by"], "qwen4");
+
+        // 5. Unknown model returns 404
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("authorization", "Bearer sk-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"model":"unknown/model"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn aggregate_prometheus_sums_counters_and_takes_peak_gauges() {
+        let a = "gemma4_requests_total 3\ngemma4_in_flight_requests 1\ngemma4_live_decode_tok_per_sec 42.5\n";
+        let b = "gemma4_requests_total 5\ngemma4_in_flight_requests 0\ngemma4_live_decode_tok_per_sec 0\n";
+        let merged = aggregate_prometheus_chunks(&[a.to_owned(), b.to_owned()]);
+        assert!(merged.contains("gemma4_requests_total 8"));
+        assert!(merged.contains("gemma4_in_flight_requests 1"));
+        assert!(merged.contains("gemma4_live_decode_tok_per_sec 42.5"));
     }
 
     #[test]

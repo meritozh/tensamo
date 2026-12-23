@@ -11,7 +11,6 @@ import { Application, Tray, Window, currentWindow, displays } from "nsh/desktop"
 import trayIcon from "./assets/tray.svg";
 import { PanelRoot } from "./src/PanelRoot";
 import {
-  activeEngine,
   availableUpdate,
   initStore,
   isServerRunning,
@@ -111,7 +110,7 @@ function AppShell() {
     resolvedLocale();
 
     const running = isServerRunning();
-    const eng = activeEngine() === "tensa" ? t("tensaName") : t("splashName");
+    const eng = t("tensaName");
     const visible = Boolean(win.state()?.visible);
     const pendingUpdate = availableUpdate();
 
