@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "build": 1,
   "nsh": ">=0.10, <0.11",
+  "updater": {
+    "github": "meritozh/tensamo"
+  },
   "icon": "apple/build/app-icon.png",
   "appearance": "system",
   "theme": "src/ui/theme.json",

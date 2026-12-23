@@ -26,14 +26,6 @@ else
   echo "NOTE: engines/bin/tensamo-tensa-host not found (run scripts/build-engines.sh to embed Tensa)."
 fi
 
-if [[ -d "$ROOT/engines/splash-bundle" ]]; then
-  echo "==> Embedding bundled Splash runtime into $ENGINES_RES/splash"
-  rm -rf "$ENGINES_RES/splash"
-  cp -R "$ROOT/engines/splash-bundle" "$ENGINES_RES/splash"
-else
-  echo "NOTE: engines/splash-bundle not found (run scripts/bundle-splash.sh to embed Splash)."
-fi
-
 if [[ -d "$ROOT/magpie-plugin" ]]; then
   PLUGIN_RES="$APP/Contents/Resources/magpie-plugin"
   echo "==> Copying Magpie plugin into $PLUGIN_RES"

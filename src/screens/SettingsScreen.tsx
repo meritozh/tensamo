@@ -1,5 +1,5 @@
 import { Scroll, Text, View, signal } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { Button as BaseButton, Progress } from "nsh/base";
 import {
   Badge,
   Button,
@@ -17,9 +17,16 @@ import {
 import {
   activeEngine,
   activeTuning,
+  appVersion,
   autoUnloadEnabled,
+  availableUpdate,
+  cancelUpdateDownload,
+  checkForAppUpdate,
+  checkingUpdate,
   customMirrorUrl,
+  downloadAndInstallUpdate,
   downloadSource,
+  downloadingUpdate,
   engineAvailability,
   hardware,
   installMagpiePlugin,
@@ -30,6 +37,7 @@ import {
   magpieBusy,
   magpieStatus,
   offlineMode,
+  openUpdateDownloadUrl,
   recommendation,
   refreshHardwareAndModels,
   restartServer,
@@ -50,6 +58,8 @@ import {
   toggleLaunchAtLogin,
   ttlSeconds,
   uninstallMagpiePlugin,
+  updateDownloadPct,
+  updateInstallQueued,
   updateTuning,
   type DownloadSource,
   type ThemeSetting,
@@ -630,6 +640,114 @@ export function SettingsScreen() {
             label={t("setLaunchLogin")}
             onChange={(c) => void toggleLaunchAtLogin(c)}
           />
+        </Card>
+
+        {/* Software Updates */}
+        <Card
+          title={t("setUpdateGroup")}
+          right={
+            <Badge
+              label={
+                availableUpdate()
+                  ? t("updateAvailable", { v: availableUpdate()!.version })
+                  : `v${appVersion()}`
+              }
+              tone={availableUpdate() ? "info" : "neutral"}
+              dot={Boolean(availableUpdate())}
+            />
+          }
+        >
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="min-w-0 flex-1 text-[11.5px] text-muted-foreground">
+              {t("setCurrentVersion", { v: appVersion() })}
+            </Text>
+            <Button
+              testID="check-update-btn"
+              label={checkingUpdate() ? t("btnCheckingUpdate") : t("btnCheckUpdate")}
+              variant="outline"
+              size="xs"
+              disabled={checkingUpdate() || downloadingUpdate()}
+              onPress={() => void checkForAppUpdate(false)}
+            />
+          </View>
+
+          <If when={availableUpdate()}>
+            <View class="gap-2 pt-2 border-t border-border">
+              <If when={availableUpdate()?.notes}>
+                <Text class="line-clamp-4 text-[10.5px] text-muted-foreground">
+                  {availableUpdate()?.notes ?? ""}
+                </Text>
+              </If>
+
+              <If when={downloadingUpdate()}>
+                <View class="gap-1.5">
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="text-[11px] text-muted-foreground">
+                      {t("updateDownloading", { pct: updateDownloadPct() })}
+                    </Text>
+                    <Button
+                      testID="cancel-update-btn"
+                      label={t("btnCancel")}
+                      variant="ghost"
+                      size="xs"
+                      onPress={() => cancelUpdateDownload()}
+                    />
+                  </View>
+                  <Progress
+                    value={updateDownloadPct()}
+                    accessibilityLabel={t("setUpdateGroup")}
+                    trackClass="h-1.5 overflow-hidden rounded-full bg-muted"
+                    indicatorClass="h-full rounded-full bg-primary transition-all duration-300 motion-reduce:transition-none"
+                  />
+                </View>
+              </If>
+
+              <If when={!downloadingUpdate() && updateInstallQueued()}>
+                <View class="gap-1.5">
+                  <Text class="text-[11px] text-success">{t("updateQueuedOnQuit")}</Text>
+                  <Button
+                    testID="update-restart-btn"
+                    label={t("btnUpdateRestart")}
+                    variant="primary"
+                    size="xs"
+                    fullWidth
+                    onPress={() => void downloadAndInstallUpdate(false)}
+                  />
+                </View>
+              </If>
+
+              <If when={!downloadingUpdate() && !updateInstallQueued() && availableUpdate()?.canInstall}>
+                <View class="flex-row items-center gap-1.5">
+                  <Button
+                    testID="update-restart-btn"
+                    label={t("btnUpdateRestart")}
+                    variant="primary"
+                    size="xs"
+                    fullWidth
+                    onPress={() => void downloadAndInstallUpdate(false)}
+                  />
+                  <Button
+                    testID="update-on-quit-btn"
+                    label={t("btnInstallOnQuit")}
+                    variant="outline"
+                    size="xs"
+                    onPress={() => void downloadAndInstallUpdate(true)}
+                  />
+                </View>
+              </If>
+
+              <If when={!downloadingUpdate() && availableUpdate() && !availableUpdate()?.canInstall}>
+                <Button
+                  testID="open-update-url-btn"
+                  label={t("btnOpenDownload")}
+                  variant="primary"
+                  size="xs"
+                  fullWidth
+                  onPress={() => void openUpdateDownloadUrl()}
+                />
+              </If>
+            </View>
+          </If>
         </Card>
       </Scroll>
     </View>

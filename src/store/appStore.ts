@@ -1,5 +1,14 @@
-import { Clipboard, Storage, computed, setColorScheme, signal } from "nsh";
+import { Clipboard, Storage, computed, openUrl, setColorScheme, signal } from "nsh";
 import { Application } from "nsh/desktop";
+import {
+  checkForUpdate,
+  downloadUpdate,
+  installAndRestart,
+  installOnQuit,
+  promptForUpdate,
+  shellInfo,
+  type AppUpdate,
+} from "nsh/updater";
 import {
   Engines,
   Hardware,
@@ -33,6 +42,7 @@ import {
 } from "../engines/advisor";
 import {
   localeSetting,
+  resolvedLocale,
   setLocaleSetting,
   t,
   type LocaleSetting,
@@ -205,6 +215,22 @@ const benchSig = signal<BenchmarkState>({
   error: "",
 });
 const nowTickSig = signal<number>(Date.now());
+const appVersionSig = signal<string>(detectAppVersion());
+const checkingUpdateSig = signal(false);
+const availableUpdateSig = signal<AppUpdate | null>(null);
+const downloadingUpdateSig = signal(false);
+const updateDownloadPctSig = signal(0);
+const updateInstallQueuedSig = signal(false);
+
+function detectAppVersion(): string {
+  try {
+    const info = shellInfo();
+    if (info?.version) return info.version;
+  } catch {}
+  return "0.1.0";
+}
+
+let updateAbort: AbortController | null = null;
 
 let initialized = false;
 let hasLoadedPersisted = false;
@@ -254,6 +280,12 @@ export const engineLogs = () => logsSig();
 export const noticeText = () => noticeSig();
 export const benchmarkState = () => benchSig();
 export const nowTick = () => nowTickSig();
+export const appVersion = () => appVersionSig();
+export const checkingUpdate = () => checkingUpdateSig();
+export const availableUpdate = () => availableUpdateSig();
+export const downloadingUpdate = () => downloadingUpdateSig();
+export const updateDownloadPct = () => updateDownloadPctSig();
+export const updateInstallQueued = () => updateInstallQueuedSig();
 
 export const selectedModel = computed<ModelDescriptor>(() => {
   const list = modelsSig();
@@ -338,6 +370,7 @@ export function initStore() {
   void Application.launchAtLogin()
     .then((v) => launchAtLoginSig.set(v))
     .catch(() => {});
+  void checkForAppUpdate(true);
 
   try {
     Application.setQuitRequestOptions({ system: true });
@@ -1598,4 +1631,101 @@ async function waitUntilReady(timeoutMs: number): Promise<void> {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// --- App Updater (nsh/updater) ---
+export async function checkForAppUpdate(quiet = false): Promise<AppUpdate | null> {
+  if (checkingUpdateSig()) return availableUpdateSig();
+  checkingUpdateSig.set(true);
+  try {
+    const found = await checkForUpdate({ locale: resolvedLocale() });
+    availableUpdateSig.set(found);
+    if (!found) {
+      updateInstallQueuedSig.set(false);
+      if (!quiet) showNotice(t("noticeUpToDate"));
+    } else if (!quiet) {
+      showNotice(t("noticeUpdateFound", { v: found.version }));
+    }
+    return found;
+  } catch (err) {
+    if (!quiet) {
+      showNotice(t("noticeUpdateCheckFailed", { error: String(err) }));
+    }
+    return null;
+  } finally {
+    checkingUpdateSig.set(false);
+  }
+}
+
+export async function downloadAndInstallUpdate(onQuitOnly = false): Promise<void> {
+  if (downloadingUpdateSig()) return;
+  const upd = availableUpdateSig();
+  if (!upd) return;
+  if (!upd.canInstall) {
+    await openUpdateDownloadUrl();
+    return;
+  }
+  if (!onQuitOnly && updateInstallQueuedSig()) {
+    try {
+      shutdownForQuit(1500);
+      await installAndRestart();
+    } catch (err) {
+      updateInstallQueuedSig.set(false);
+      showNotice(t("noticeUpdateDownloadFailed", { error: String(err) }));
+    }
+    return;
+  }
+  const controller = new AbortController();
+  updateAbort = controller;
+  downloadingUpdateSig.set(true);
+  updateDownloadPctSig.set(0);
+  try {
+    await downloadUpdate(
+      ({ received, total }) => {
+        if (total && total > 0) {
+          updateDownloadPctSig.set(Math.min(100, Math.round((received * 100) / total)));
+        }
+      },
+      { signal: controller.signal },
+    );
+    updateDownloadPctSig.set(100);
+    if (onQuitOnly) {
+      await installOnQuit();
+      updateInstallQueuedSig.set(true);
+      showNotice(t("noticeUpdateInstallOnQuit"));
+    } else {
+      shutdownForQuit(1500);
+      await installAndRestart();
+    }
+  } catch (err) {
+    const isAbort =
+      (err instanceof Error && err.name === "AbortError") ||
+      String(err).includes("ABORT_ERR");
+    if (!isAbort) {
+      showNotice(t("noticeUpdateDownloadFailed", { error: String(err) }));
+    }
+  } finally {
+    if (updateAbort === controller) updateAbort = null;
+    downloadingUpdateSig.set(false);
+  }
+}
+
+export function cancelUpdateDownload() {
+  updateAbort?.abort();
+}
+
+export async function openUpdateDownloadUrl(): Promise<void> {
+  const upd = availableUpdateSig();
+  if (!upd?.url) return;
+  try {
+    await openUrl(upd.url);
+  } catch (err) {
+    showNotice(String(err));
+  }
+}
+
+export async function promptAppUpdate(quiet = false): Promise<void> {
+  try {
+    await promptForUpdate({ locale: resolvedLocale(), quiet });
+  } catch {}
 }

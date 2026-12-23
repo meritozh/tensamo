@@ -11,11 +11,9 @@
 pre_build_macos = [
   "./scripts/prepare-icon.sh macos",
   "./scripts/build-engines.sh",
-  "./scripts/bundle-splash.sh",
 ]
 
 [assets]
 macos = [
   { src = "engines/bin/tensamo-tensa-host", dest = "engines/tensamo-tensa-host" },
-  { src = "engines/splash-bundle", dest = "engines/splash" },
 ]

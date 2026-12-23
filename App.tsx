@@ -12,9 +12,11 @@ import trayIcon from "./assets/tray.svg";
 import { PanelRoot } from "./src/PanelRoot";
 import {
   activeEngine,
+  availableUpdate,
   initStore,
   isServerRunning,
   launchAtLogin,
+  promptAppUpdate,
   refreshHardwareAndModels,
   shutdownForQuit,
   startServer,
@@ -111,6 +113,7 @@ function AppShell() {
     const running = isServerRunning();
     const eng = activeEngine() === "tensa" ? t("tensaName") : t("splashName");
     const visible = Boolean(win.state()?.visible);
+    const pendingUpdate = availableUpdate();
 
     Tray.set({
       icon: trayIcon,
@@ -127,6 +130,12 @@ function AppShell() {
           onSelect: () => (running ? stopServer(false) : startServer()),
         },
         { type: "separator" },
+        {
+          label: pendingUpdate
+            ? t("trayUpdateReady", { v: pendingUpdate.version })
+            : t("trayCheckUpdate"),
+          onSelect: () => void promptAppUpdate(false),
+        },
         {
           label: t("setLaunchLogin"),
           checked: launchAtLogin(),

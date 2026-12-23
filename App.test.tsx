@@ -128,6 +128,12 @@ test("navigates to Settings and Logs screens, switches engines, and shows TTL co
   await app.press("id:pick-engine-splash");
   await app.waitFor("text:KV 缓存格式");
 
+  expect(app.shows("text:软件更新")).toBe(true);
+  expect(app.shows("id:check-update-btn")).toBe(true);
+  await app.press("id:check-update-btn");
+  await app.waitFor("id:floating-toast");
+  expect(app.shows("text:Tensamo 已是最新版本")).toBe(true);
+
   await app.press("id:settings-back");
   await app.waitFor("id:open-logs");
 
