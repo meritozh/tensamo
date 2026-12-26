@@ -1,6 +1,6 @@
 //! Tensamo's multi-model tensa engine host.
 //!
-//! Links tensa (github.com/meritozh/tensa, branch `dev`) as a Rust library with no external
+//! Links upstream Tensa as a Rust library with no external
 //! `tensa` CLI involved, and serves ALL locally installed Tensa-compatible checkpoints through
 //! one resident process backed by a single shared [`tensa_runtime::ModelManager`]:
 //! - Simultaneous multi-model GPU residency within the shared Metal working-set budget
@@ -476,16 +476,18 @@ async fn serve(args: ServeArgs) -> Result<()> {
             "gemma4" => {
                 let app_state = register_gemma4(
                     Arc::clone(&backend),
-                    &models,
+                    &state,
                     &entry.id,
                     &entry.model_dir,
                     entry.no_vision,
                 );
-                max_body_bytes = max_body_bytes.max(app_state.config.max_body_bytes);
+                max_body_bytes = max_body_bytes.max(app_state.max_body_bytes);
                 gemma4_metrics.push(Arc::clone(&app_state.metrics));
                 chat_entries.push(build_chat_route_entry(
                     &entry.id,
-                    tensa_server::gemma4::build_chat_v1_router(app_state),
+                    tensa_server::chat_dispatch::build_unified_chat_v1_router(
+                        state.clone().with_gemma_chat(app_state),
+                    ),
                 ));
                 capabilities_set.insert("chat".to_owned());
                 registered_ids.push(entry.id.clone());
@@ -857,7 +859,7 @@ async fn dispatch_chat_request(
         model: Option<String>,
     }
 
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let bytes = match axum::body::to_bytes(body, dispatcher.max_body_bytes).await {
         Ok(b) => b,
         Err(_) => {
@@ -895,7 +897,21 @@ async fn dispatch_chat_request(
             .into_response();
     };
 
-    let forwarded = Request::from_parts(parts, Body::from(bytes));
+    // Upstream validates the registered ID again after Tensamo resolves aliases.
+    let body = if requested_model
+        .as_ref()
+        .is_some_and(|id| id != &target.canonical_id)
+    {
+        let Ok(mut payload @ Value::Object(_)) = serde_json::from_slice(&bytes) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        payload["model"] = Value::String(target.canonical_id.clone());
+        parts.headers.remove(header::CONTENT_LENGTH);
+        Body::from(payload.to_string())
+    } else {
+        Body::from(bytes)
+    };
+    let forwarded = Request::from_parts(parts, body);
     match target.router.clone().oneshot(forwarded).await {
         Ok(resp) => resp,
         Err(infallible) => match infallible {},
@@ -1448,18 +1464,50 @@ fn register_cohere_asr(
 /// Registers a Gemma4 MLX chat model with tensa's shared runtime lifecycle manager.
 fn register_gemma4(
     backend: Arc<tensa::DefaultBackend>,
-    models: &tensa_runtime::ModelManager,
+    state: &TensaServerState,
     model_id: &str,
     model_dir: &Path,
     no_vision: bool,
-) -> tensa_server::gemma4::AppState {
-    let config = tensa_server::gemma4::Config {
-        no_vision,
-        model_id: model_id.to_owned(),
-        model_dir: model_dir.to_path_buf(),
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-    };
-    tensa_server::gemma4::AppState::register(models.clone(), config, backend)
+) -> tensa_server::gemma4::Gemma4AppState {
+    use tensa_server::gemma4::{Gemma4AppState, Gemma4Metrics, Gemma4ModelLoader};
+
+    let metrics = Arc::new(Gemma4Metrics::new());
+    let loader = Gemma4ModelLoader::new(
+        backend,
+        model_dir.to_owned(),
+        gemma4_rs::LoadOptions::default().quant_mode,
+        !no_vision,
+        Arc::clone(&metrics),
+    );
+    // Follow HF snapshot symlinks to estimate weight size before the first load.
+    let estimated_bytes = std::fs::read_dir(model_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "safetensors"))
+        .filter_map(|path| path.metadata().ok())
+        .map(|metadata| metadata.len())
+        .sum::<u64>()
+        .max(2 * GIB);
+    state.models.register_model(
+        tensa_runtime::ModelDescriptor {
+            id: model_id.to_owned(),
+            family: "gemma4".to_owned(),
+            capabilities: vec![tensa_runtime::ModelCapability::Chat],
+            estimated_bytes,
+            source_path: Some(model_dir.to_owned()),
+            default_keep_alive_s: None,
+        },
+        Arc::new(loader),
+    );
+    Gemma4AppState::on_demand(
+        state.models.clone(),
+        model_id,
+        metrics,
+        DEFAULT_MAX_BODY_BYTES,
+        state.shutdown_signal(),
+    )
 }
 
 /// Registers a Qwen4 chat model with tensa's shared runtime lifecycle manager.
@@ -1633,7 +1681,9 @@ mod tests {
     async fn multi_chat_dispatcher_routes_multiple_models_and_enforces_auth() {
         let r1 = Router::new().route(
             "/chat/completions",
-            post(|| async { Json(json!({ "served_by": "gemma4" })) }),
+            post(|Json(body): Json<Value>| async move {
+                Json(json!({ "served_by": "gemma4", "model": body["model"] }))
+            }),
         );
         let r2 = Router::new().route(
             "/chat/completions",
@@ -1699,6 +1749,7 @@ mod tests {
         let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
         let val: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(val["served_by"], "gemma4");
+        assert_eq!(val["model"], "unsloth/gemma-4-E4B-it-UD-MLX-4bit");
 
         // 4. Routes to qwen4 by exact ID
         let res = app

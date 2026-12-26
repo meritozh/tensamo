@@ -1,11 +1,11 @@
 # Tensamo
 
-A native macOS menu-bar local multi-model daemon built with [nsh.dev](https://nsh.dev) (Mixed Mode: TSX + Rust `nshm`), inspired by [kotuke/syntha](https://github.com/kotuke/syntha) and powered by **[meritozh/tensa](https://github.com/meritozh/tensa)** (pure Rust + Metal) with hardware-aware performance tuning and live benchmarking.
+A native macOS menu-bar local multi-model daemon built with [nsh.dev](https://nsh.dev) (Mixed Mode: TSX + Rust `nshm`), inspired by [kotuke/syntha](https://github.com/kotuke/syntha) and powered by **[tyrchen/tensa](https://github.com/tyrchen/tensa)** (pure Rust + Metal) with hardware-aware performance tuning and live benchmarking.
 
 ## Highlights
 
 - **Single-Process Multi-Model Tensa Daemon (Zero External CLI Dependencies)**
-  - **Tensa (`engines/tensa-host`)**: Links `meritozh/tensa` crates directly (tracking `dev`) into an isolated release host binary, sharing Tensamo's unified `HF_ENDPOINT` / local ModelScope mirror adapter.
+  - **Tensa (`engines/tensa-host`)**: Links the [Tensa v0.11.0](https://github.com/tyrchen/tensa/releases/tag/v0.11.0) crates directly into an isolated release host binary, sharing Tensamo's unified `HF_ENDPOINT` / local ModelScope mirror adapter.
   - Registers **all locally installed runnable Tensa checkpoints** (Qwen4, Gemma 4, Cohere ASR, VoxCPM2, IndexTTS 2.5, FLUX.1 Schnell, ACE-Music, LTX-2.5, Wan 2.2, Unlimited-SVG, Strands Decider, Fish Realtime) into one shared `tensa_runtime::ModelManager`.
   - Supports **simultaneous multi-model GPU residency** within the shared Metal working-set budget, with automatic LRU eviction when memory pressure requires it.
 - **Resident Auto-Start + On-Demand Load + Per-Model Idle TTL Unload**
@@ -22,6 +22,10 @@ A native macOS menu-bar local multi-model daemon built with [nsh.dev](https://ns
 - **Syntha-Inspired Menu-Bar UX + Bilingual UI (简体中文 / English)**
   - Menu-bar tray icon, live 30-segment unified memory bar with per-model GPU residency & TTL countdown, live generation speed chart, and automatic `~/.cache/huggingface/hub` model discovery.
 
+## Tensa compatibility
+
+Tensa v0.11.0 supports Gemma 4 MLX checkpoints with mixed 4-, 5-, 6- and 8-bit weights, including `unsloth/gemma-4-E4B-it-UD-MLX-4bit`. Metal inference reads packed 5- and 6-bit weights directly, preserving their original scales and biases. The speed chart uses average decode throughput when per-token metrics are unavailable.
+
 ## Development
 
 ```bash
@@ -33,6 +37,8 @@ nsh run --target macos
 ```
 
 ## Building & Packaging Tensa Engine
+
+Cargo fetches Tensa directly from the upstream `v0.11.0` tag. The build script uses `engines/tensa-host/Cargo.lock` to pin the exact commit. Pass `--force` to bypass the build script’s cache while keeping the locked dependencies.
 
 1. **Build linked Tensa host** (requires Apple Xcode Metal Toolchain):
    ```bash

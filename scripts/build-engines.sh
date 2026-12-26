@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds engines/bin/tensamo-tensa-host (linking meritozh/tensa dev branch as a Rust library).
+# Builds engines/bin/tensamo-tensa-host (linking upstream Tensa).
 # Idempotent: skips rebuilding when the binary exists and all source/lockfile inputs are unchanged.
-# Pass --force (or FORCE=1) to refresh meritozh/tensa dev in Cargo.lock and force a rebuild.
+# Pass --force (or FORCE=1) to rebuild without changing the locked dependencies.
 set -euo pipefail
 
 FORCE="${FORCE:-0}"
@@ -16,7 +16,6 @@ HOST_DIR="$ROOT/engines/tensa-host"
 OUT_DIR="$ROOT/engines/bin"
 OUT_BIN="$OUT_DIR/tensamo-tensa-host"
 STAMP_FILE="$OUT_DIR/.tensa-host.sha256"
-SCRIPT_SELF="$ROOT/scripts/build-engines.sh"
 mkdir -p "$OUT_DIR"
 
 compute_stamp() {
@@ -69,13 +68,8 @@ if ! xcrun -f metal >/dev/null 2>&1 || ! xcodebuild -showComponent MetalToolchai
   exit 1
 fi
 
-if [[ "$FORCE" == "1" && -f "$HOST_DIR/Cargo.lock" ]]; then
-  echo "==> Refreshing meritozh/tensa dev branch in Cargo.lock..."
-  cargo update --manifest-path "$HOST_DIR/Cargo.toml" tensa
-fi
-
-echo "==> Building tensamo-tensa-host (links meritozh/tensa dev branch directly as a Rust library)..."
-cargo build --release --manifest-path "$HOST_DIR/Cargo.toml"
+echo "==> Building tensamo-tensa-host with upstream Tensa..."
+cargo build --release --locked --manifest-path "$HOST_DIR/Cargo.toml"
 
 BIN="$HOST_DIR/target/release/tensamo-tensa-host"
 if [[ ! -f "$BIN" ]]; then

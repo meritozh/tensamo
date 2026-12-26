@@ -4,49 +4,49 @@ version = 4
 
 [[package]]
 name = "ace-music-decoder"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "ace-music-metal-runtime",
  "ace-music-rs-core",
  "half",
  "realfft",
  "tensa-core",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
 name = "ace-music-dit"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "ace-music-metal-runtime",
  "ace-music-rs-core",
  "half",
  "tensa-core",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
 name = "ace-music-lm"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "ace-music-metal-runtime",
  "ace-music-rs-core",
  "half",
  "serde",
  "tensa-core",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
 name = "ace-music-metal-runtime"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "ace-music-rs-core",
  "half",
@@ -55,13 +55,13 @@ dependencies = [
  "tensa-metal",
  "tensa-metal-build",
  "tensa-ops",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ace-music-pipeline"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "ace-music-decoder",
  "ace-music-dit",
@@ -73,7 +73,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tensa-core",
- "thiserror",
+ "thiserror 2.0.21",
  "tokenizers",
  "tokio",
  "tracing",
@@ -81,15 +81,15 @@ dependencies = [
 
 [[package]]
 name = "ace-music-rs-core"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "arc-swap",
  "config",
  "dirs",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "typed-builder",
  "validator",
 ]
@@ -107,6 +107,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
+ "const-random",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -121,6 +122,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "alloc-no-stdlib"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b5c1865780388bfa186411ab5f247819487fc4864c6e9c3106611fa347586e1"
+dependencies = [
+ "alloc-no-stdlib",
 ]
 
 [[package]]
@@ -233,6 +249,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "atomic-wait"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a55b94919229f2c42292fd71ffa4b75e83193bffdd77b1e858cd55fd2d0b0ea8"
+dependencies = [
+ "libc",
+ "windows-sys 0.42.0",
 ]
 
 [[package]]
@@ -485,6 +511,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
+name = "brotli"
+version = "9.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f0a0059e8bade81e72d4f7f1c4a13f23b8463f325e2c847b0eb144fd795d8d2"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+ "brotli-decompressor",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "6.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+]
+
+[[package]]
 name = "bstr"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -506,6 +553,9 @@ name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+dependencies = [
+ "bytemuck_derive",
+]
 
 [[package]]
 name = "bytemuck_derive"
@@ -517,6 +567,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "byteorder"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "byteorder-lite"
@@ -575,6 +631,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "chrono"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
+dependencies = [
+ "iana-time-zone",
+ "num-traits",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -626,19 +693,22 @@ dependencies = [
 [[package]]
 name = "cohere-transcribe"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
+ "blake3",
  "cohere-transcribe-core",
  "cohere-transcribe-metal-runtime",
  "futures-util",
+ "half",
  "indicatif",
  "rand 0.9.5",
  "reqwest",
+ "safetensors",
  "serde",
  "serde_json",
  "tensa-core",
  "tensa-metal",
- "thiserror",
+ "thiserror 2.0.21",
  "tokenizers",
  "tracing",
 ]
@@ -646,19 +716,19 @@ dependencies = [
 [[package]]
 name = "cohere-transcribe-core"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "rustfft",
  "serde",
  "symphonia 0.5.5",
- "thiserror",
+ "thiserror 2.0.21",
  "unicode-normalization",
 ]
 
 [[package]]
 name = "cohere-transcribe-metal-runtime"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "cohere-transcribe-core",
  "half",
@@ -666,7 +736,7 @@ dependencies = [
  "tensa-metal",
  "tensa-metal-build",
  "tensa-ops",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -734,6 +804,25 @@ name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
+name = "const-random"
+version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d38d4bb3e79c716fd0330d8da84171b0135e59e01076e99f22b75a64c56e952c"
+dependencies = [
+ "const-random-macro",
+]
+
+[[package]]
+name = "const-random-macro"
+version = "0.1.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d66bb491e9fc48cb3fed9d57df886880a751d540d645ebc86b6d9d35b8fa8457"
+dependencies = [
+ "getrandom 0.4.4",
+ "tiny-keccak",
+]
 
 [[package]]
 name = "const-str"
@@ -828,6 +917,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e71406cd8807725f7ac2f999a4cdd32e98f829fdf65f528343cebf945e41df1e"
+dependencies = [
+ "crossbeam-channel",
+ "crossbeam-deque",
+ "crossbeam-epoch",
+ "crossbeam-queue",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-channel"
 version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -851,6 +953,15 @@ name = "crossbeam-epoch"
 version = "0.9.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-queue"
+version = "0.3.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03e8bd762f7479489c70ed6c768ddca99d7296857de437a68dcb2a94365b3fae"
 dependencies = [
  "crossbeam-utils",
 ]
@@ -1034,6 +1145,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "defer"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "930c7171c8df9fb1782bdf9b918ed9ed2d33d1d22300abb754f9085bc48bf8e8"
+
+[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1163,10 +1280,44 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "dyn-stack"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c4713e43e2886ba72b8271aa66c93d722116acf7a75555cce11dcde84388fe8"
+dependencies = [
+ "bytemuck",
+ "dyn-stack-macros",
+]
+
+[[package]]
+name = "dyn-stack-macros"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "embedding-gemma2"
+version = "0.1.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "gemma4-backbone",
+ "half",
+ "safetensors",
+ "serde",
+ "serde_json",
+ "tensa-core",
+ "tensa-metal",
+ "tensa-ops",
+ "thiserror 2.0.21",
+ "tokenizers",
+ "tracing",
+]
 
 [[package]]
 name = "encode_unicode"
@@ -1187,6 +1338,73 @@ dependencies = [
  "scopeguard",
  "simdutf8",
 ]
+
+[[package]]
+name = "enum-as-inner"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1e6a265c649f3f5979b601d26f1d05ada116434c87741c9493cb56218f76cbc"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "equator"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c35da53b5a021d2484a7cc49b2ac7f2d840f8236a286f84202369bd338d761ea"
+dependencies = [
+ "equator-macro 0.2.1",
+]
+
+[[package]]
+name = "equator"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4711b213838dfee0117e3be6ac926007d7f433d7bbe33595975d4190cb07e6fc"
+dependencies = [
+ "equator-macro 0.4.2",
+]
+
+[[package]]
+name = "equator"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02da895aab06bbebefb6b2595f6d637b18c9ff629b4cd840965bb3164e4194b0"
+dependencies = [
+ "equator-macro 0.6.0",
+]
+
+[[package]]
+name = "equator-macro"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bf679796c0322556351f287a51b49e48f7c4986e727b5dd78c972d30e2e16cc"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "equator-macro"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44f23cf4b44bfce11a86ace86f8a73ffdec849c9fd00a386a53d278bd9e81fb3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "equator-macro"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b14b339eb76d07f052cdbad76ca7c1310e56173a138095d3bf42a23c06ef5d8"
 
 [[package]]
 name = "equivalent"
@@ -1215,6 +1433,46 @@ name = "extended"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
+
+[[package]]
+name = "faer"
+version = "0.24.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ab6df3dd147fe8d702a288b95bcd8fcc499ab572fc80da6828f60cd4d524d67"
+dependencies = [
+ "bytemuck",
+ "dyn-stack",
+ "equator 0.6.0",
+ "faer-traits",
+ "gemm",
+ "generativity",
+ "libm",
+ "nano-gemm",
+ "num-complex",
+ "num-traits",
+ "private-gemm-x86",
+ "pulp",
+ "rayon",
+ "reborrow",
+ "spindle",
+]
+
+[[package]]
+name = "faer-traits"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b87d23ed7ab1f26c0cba0e5b9e061a796fbb7dc170fa8bee6970055a1308bb0f"
+dependencies = [
+ "bytemuck",
+ "dyn-stack",
+ "generativity",
+ "libm",
+ "num-complex",
+ "num-traits",
+ "pulp",
+ "qd",
+ "reborrow",
+]
 
 [[package]]
 name = "fallible-iterator"
@@ -1272,7 +1530,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 [[package]]
 name = "fish-atd"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "fish-audio-encoder",
  "half",
@@ -1282,14 +1540,14 @@ dependencies = [
  "serde_json",
  "tensa-core",
  "tensa-metal",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
 name = "fish-audio-encoder"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "qwen4-rs-backend",
@@ -1300,21 +1558,21 @@ dependencies = [
  "tensa-core",
  "tensa-metal",
  "tensa-metal-build",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
 name = "fish-duplex"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "base64 0.22.1",
  "fish-atd",
  "fish-audio-encoder",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",
@@ -1323,7 +1581,7 @@ dependencies = [
 [[package]]
 name = "fish-thinker"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "fish-audio-encoder",
  "half",
@@ -1333,7 +1591,7 @@ dependencies = [
  "serde_json",
  "tensa-core",
  "tensa-metal",
- "thiserror",
+ "thiserror 2.0.21",
  "tokenizers",
  "tracing",
 ]
@@ -1374,8 +1632,8 @@ dependencies = [
 
 [[package]]
 name = "flux-schnell-core"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "image",
@@ -1383,7 +1641,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tensa-core",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -1509,18 +1767,177 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "616e8f476a586f1b078d9eece21f7a071f27997e709e2b471f5697deea53bda9"
 
 [[package]]
-name = "gemma4-rs"
-version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+name = "gemm"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa0673db364b12263d103b68337a68fbecc541d6f6b61ba72fe438654709eacb"
 dependencies = [
+ "dyn-stack",
+ "gemm-c32",
+ "gemm-c64",
+ "gemm-common",
+ "gemm-f16",
+ "gemm-f32",
+ "gemm-f64",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-c32"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "086936dbdcb99e37aad81d320f98f670e53c1e55a98bee70573e83f95beb128c"
+dependencies = [
+ "dyn-stack",
+ "gemm-common",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-c64"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20c8aeeeec425959bda4d9827664029ba1501a90a0d1e6228e48bef741db3a3f"
+dependencies = [
+ "dyn-stack",
+ "gemm-common",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-common"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88027625910cc9b1085aaaa1c4bc46bb3a36aad323452b33c25b5e4e7c8e2a3e"
+dependencies = [
+ "bytemuck",
+ "dyn-stack",
  "half",
- "rand 0.9.5",
+ "libm",
+ "num-complex",
+ "num-traits",
+ "once_cell",
+ "paste",
+ "pulp",
+ "raw-cpuid",
+ "rayon",
+ "seq-macro",
+ "sysctl",
+]
+
+[[package]]
+name = "gemm-f16"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3df7a55202e6cd6739d82ae3399c8e0c7e1402859b30e4cb780e61525d9486e"
+dependencies = [
+ "dyn-stack",
+ "gemm-common",
+ "gemm-f32",
+ "half",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "rayon",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-f32"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02e0b8c9da1fbec6e3e3ab2ce6bc259ef18eb5f6f0d3e4edf54b75f9fd41a81c"
+dependencies = [
+ "dyn-stack",
+ "gemm-common",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemm-f64"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "056131e8f2a521bfab322f804ccd652520c79700d81209e9d9275bbdecaadc6a"
+dependencies = [
+ "dyn-stack",
+ "gemm-common",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "raw-cpuid",
+ "seq-macro",
+]
+
+[[package]]
+name = "gemma4-backbone"
+version = "0.1.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "half",
+ "image",
+ "safetensors",
  "serde",
- "strands-decider",
+ "serde_json",
  "tensa-core",
  "tensa-metal",
- "thiserror",
+ "tensa-metal-build",
+ "tensa-ops",
+ "thiserror 2.0.21",
  "tokenizers",
+ "tracing",
+]
+
+[[package]]
+name = "gemma4-rs"
+version = "0.1.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "blake3",
+ "gemma4-backbone",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "tensa-core",
+ "tensa-metal",
+ "thiserror 2.0.21",
+ "tokenizers",
+ "tracing",
+]
+
+[[package]]
+name = "generativity"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2c81fb5260e37854d09d5c87183309fd8c555b75289427884b25660bc87a85e"
+
+[[package]]
+name = "generator"
+version = "0.8.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fea034181078c31c063a33da129bf8e36b8f9fbcf1441f5136e9c627a4c99a4"
+dependencies = [
+ "libc",
+ "log",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -1645,8 +2062,10 @@ version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 dependencies = [
+ "bytemuck",
  "cfg-if",
  "crunchy",
+ "num-traits",
  "serde",
  "zerocopy",
 ]
@@ -1712,6 +2131,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hermit-abi"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
+
+[[package]]
 name = "hf-hub"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1731,7 +2156,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-retry",
  "tokio-util",
@@ -1753,7 +2178,7 @@ dependencies = [
  "more-asserts",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tokio_with_wasm",
@@ -1893,6 +2318,30 @@ dependencies = [
  "tower-service",
  "tracing",
  "windows-registry",
+]
+
+[[package]]
+name = "iana-time-zone"
+version = "0.1.65"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
+dependencies = [
+ "android_system_properties",
+ "core-foundation-sys",
+ "iana-time-zone-haiku",
+ "js-sys",
+ "log",
+ "wasm-bindgen",
+ "windows-core",
+]
+
+[[package]]
+name = "iana-time-zone-haiku"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -2036,21 +2485,21 @@ dependencies = [
 
 [[package]]
 name = "index-tts-metal-runtime"
-version = "0.7.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.8.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "tensa-core",
  "tensa-metal",
  "tensa-metal-build",
  "tensa-ops",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "index-tts-rs-core"
-version = "0.7.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.8.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2069,7 +2518,7 @@ dependencies = [
  "symphonia 0.6.1",
  "tensa-core",
  "tensa-metal",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
  "typed-builder",
  "validator",
@@ -2078,8 +2527,8 @@ dependencies = [
 
 [[package]]
 name = "index-tts-rs-director"
-version = "0.7.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.8.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "config",
  "index-tts-rs-core",
@@ -2088,7 +2537,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "winnow",
 ]
@@ -2114,6 +2563,17 @@ dependencies = [
  "unicode-width",
  "unit-prefix",
  "web-time",
+]
+
+[[package]]
+name = "interpol"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb58032ba748f4010d15912a1855a8a0b1ba9eaad3395b0c171c09b3b356ae50"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -2209,7 +2669,7 @@ dependencies = [
  "jni-sys",
  "log",
  "simd_cesu8",
- "thiserror",
+ "thiserror 2.0.21",
  "windows-link 0.100.0",
 ]
 
@@ -2306,6 +2766,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2370,6 +2836,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "loom"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1611ddbf89dc6ae42cfbd51fc207836140130257646eab8d6d2fb16577db2d2"
+dependencies = [
+ "cfg-if",
+ "generator",
+ "scoped-tls",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2377,17 +2856,17 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "ltx-core"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ltx-dit"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "ltx-core",
@@ -2395,13 +2874,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tensa-core",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ltx-gemma"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "ltx-core",
@@ -2409,14 +2888,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tensa-core",
- "thiserror",
+ "thiserror 2.0.21",
  "tokenizers",
 ]
 
 [[package]]
 name = "ltx-metal-runtime"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "ltx-core",
@@ -2426,13 +2905,13 @@ dependencies = [
  "tensa-metal",
  "tensa-metal-build",
  "tensa-ops",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ltx-pipeline"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "dirs",
  "futures-util",
@@ -2445,14 +2924,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tensa-core",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
 [[package]]
 name = "ltx-vae"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "ltx-core",
@@ -2460,7 +2939,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tensa-core",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2468,6 +2947,15 @@ name = "lz4_flex"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a027efd2ad3c4dbb4123b5c018e3efbe7f6236da7c7612f122dad030f5d2de5"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 dependencies = [
  "twox-hash",
 ]
@@ -2508,6 +2996,15 @@ name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+
+[[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "micromap"
@@ -2649,6 +3146,76 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "nano-gemm"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e04345dc84b498ff89fe0d38543d1f170da9e43a2c2bcee73a0f9069f72d081"
+dependencies = [
+ "equator 0.2.2",
+ "nano-gemm-c32",
+ "nano-gemm-c64",
+ "nano-gemm-codegen",
+ "nano-gemm-core",
+ "nano-gemm-f32",
+ "nano-gemm-f64",
+ "num-complex",
+]
+
+[[package]]
+name = "nano-gemm-c32"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0775b1e2520e64deee8fc78b7732e3091fb7585017c0b0f9f4b451757bbbc562"
+dependencies = [
+ "nano-gemm-codegen",
+ "nano-gemm-core",
+ "num-complex",
+]
+
+[[package]]
+name = "nano-gemm-c64"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9af49a20d58816e6b5ee65f64142e50edb5eba152678d4bb7377fcbf63f8437a"
+dependencies = [
+ "nano-gemm-codegen",
+ "nano-gemm-core",
+ "num-complex",
+]
+
+[[package]]
+name = "nano-gemm-codegen"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6cc8d495c791627779477a2cf5df60049f5b165342610eb0d76bee5ff5c5d74c"
+
+[[package]]
+name = "nano-gemm-core"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d998dfa644de87a0f8660e5ea511d7cb5c33b5a2d9847b7af57a2565105089f0"
+
+[[package]]
+name = "nano-gemm-f32"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "879d962e79bc8952e4ad21ca4845a21132540ed3f5e01184b2ff7f720e666523"
+dependencies = [
+ "nano-gemm-codegen",
+ "nano-gemm-core",
+]
+
+[[package]]
+name = "nano-gemm-f64"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9a513473dce7dc00c7e7c318481ca4494034e76997218d8dad51bd9f007a815"
+dependencies = [
+ "nano-gemm-codegen",
+ "nano-gemm-core",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2683,11 +3250,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-bigint"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
 name = "num-complex"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
 dependencies = [
+ "bytemuck",
  "num-traits",
 ]
 
@@ -2713,6 +3291,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+ "libm",
+]
+
+[[package]]
+name = "num_cpus"
+version = "1.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
+dependencies = [
+ "hermit-abi",
+ "libc",
 ]
 
 [[package]]
@@ -2905,6 +3494,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "parquet"
+version = "60.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6701f0dd63f5ee23a0f1f2865ff76825c301759d6ab649e3e5686cc32d066957"
+dependencies = [
+ "ahash",
+ "brotli",
+ "bytes",
+ "chrono",
+ "flate2",
+ "half",
+ "hashbrown 0.17.2",
+ "lz4_flex 0.14.2",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "seq-macro",
+ "snap",
+ "twox-hash",
+ "zstd",
+]
+
+[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3038,6 +3650,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "private-gemm-x86"
+version = "0.1.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bba0a7831d1297712e7e7b33759b0c837941e79196dd05df506d5f36f7f78619"
+dependencies = [
+ "crossbeam",
+ "defer",
+ "interpol",
+ "num_cpus",
+ "raw-cpuid",
+ "rayon",
+ "spindle",
+ "sysctl",
+]
+
+[[package]]
 name = "proc-macro-error-attr3"
 version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3069,10 +3697,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulp"
+version = "0.22.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "046aa45b989642ec2e4717c8e72d677b13edd831a4d3b6cf37d9a3e54912496a"
+dependencies = [
+ "bytemuck",
+ "cfg-if",
+ "libm",
+ "num-complex",
+ "paste",
+ "pulp-wasm-simd-flag",
+ "raw-cpuid",
+ "reborrow",
+ "version_check",
+]
+
+[[package]]
+name = "pulp-wasm-simd-flag"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d8f70e07b9c3962945a74e59ca1c511bba65b6419468acc217c457d93f3c740"
+
+[[package]]
 name = "pxfm"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
+
+[[package]]
+name = "qd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15f1304a5aecdcfe9ee72fbba90aa37b3aa067a69d14cb7f3d9deada0be7c07c"
+dependencies = [
+ "bytemuck",
+ "libm",
+ "num-traits",
+ "pulp",
+]
 
 [[package]]
 name = "quanta"
@@ -3109,7 +3772,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "socket2",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "web-time",
@@ -3132,7 +3795,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror",
+ "thiserror 2.0.21",
  "tinyvec",
  "tracing",
  "web-time",
@@ -3164,7 +3827,7 @@ dependencies = [
 [[package]]
 name = "qwen4-rs-backend"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "safetensors",
@@ -3174,45 +3837,47 @@ dependencies = [
  "tensa-cuda",
  "tensa-metal",
  "tensa-metal-build",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
 name = "qwen4-rs-core"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "config",
  "secrecy",
  "serde",
  "serde_json",
  "subtle",
- "thiserror",
+ "thiserror 2.0.21",
  "uuid",
 ]
 
 [[package]]
 name = "qwen4-rs-engine"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "half",
+ "image",
  "qwen4-rs-backend",
  "qwen4-rs-core",
  "serde",
  "serde_json",
  "tensa-cuda",
  "tensa-metal",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
 name = "qwen4-rs-tokenizer"
 version = "0.5.5"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "llguidance",
  "minijinja",
@@ -3220,7 +3885,7 @@ dependencies = [
  "qwen4-rs-core",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "tokenizers",
  "toktrie",
  "toktrie_hf_tokenizers",
@@ -3344,6 +4009,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "reborrow"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
+
+[[package]]
 name = "redb"
 version = "3.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3368,7 +4039,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3498,7 +4169,7 @@ dependencies = [
  "async-trait",
  "http",
  "reqwest",
- "thiserror",
+ "thiserror 2.0.21",
  "tower-service",
 ]
 
@@ -3531,7 +4202,7 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3714,6 +4385,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "same-file"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
+dependencies = [
+ "winapi-util",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3743,6 +4423,12 @@ dependencies = [
  "serde_derive_internals",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "scoped-tls"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
 
 [[package]]
 name = "scopeguard"
@@ -3788,6 +4474,12 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+
+[[package]]
+name = "seq-macro"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bc711410fbe7399f390ca1c3b60ad0f53f80e95c5eb935e52268a0e2cd49acc"
 
 [[package]]
 name = "serde"
@@ -3980,6 +4672,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
+name = "snap"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
+
+[[package]]
 name = "socket2"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4003,6 +4701,19 @@ name = "spin"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
+
+[[package]]
+name = "spindle"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "673aaca3d8aa5387a6eba861fbf984af5348d9df5d940c25c6366b19556fdf64"
+dependencies = [
+ "atomic-wait",
+ "crossbeam",
+ "equator 0.4.2",
+ "loom",
+ "rayon",
+]
 
 [[package]]
 name = "spinning_top"
@@ -4060,21 +4771,18 @@ dependencies = [
 [[package]]
 name = "strands-decider"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
- "base64 0.22.1",
  "blake3",
+ "gemma4-backbone",
  "half",
- "image",
- "qwen4-rs-backend",
  "safetensors",
  "serde",
  "serde_json",
  "tensa-core",
  "tensa-metal",
- "tensa-metal-build",
  "tensa-ops",
- "thiserror",
+ "thiserror 2.0.21",
  "tokenizers",
  "tracing",
 ]
@@ -4421,6 +5129,17 @@ dependencies = [
 
 [[package]]
 name = "syn"
+version = "1.0.109"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
+
+[[package]]
+name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
@@ -4459,6 +5178,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "sysctl"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01198a2debb237c62b6826ec7081082d951f46dbb64b0e8c7649a452230d1dfc"
+dependencies = [
+ "bitflags 2.13.2",
+ "byteorder",
+ "enum-as-inner",
+ "libc",
+ "thiserror 1.0.69",
+ "walkdir",
 ]
 
 [[package]]
@@ -4512,31 +5245,63 @@ dependencies = [
 
 [[package]]
 name = "tensa"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "tensa-autograd",
+ "tensa-core",
+ "tensa-cpu",
+ "tensa-data",
+ "tensa-graph",
+ "tensa-import",
+ "tensa-metal",
+ "tensa-nn",
+ "tensa-ops",
+ "tensa-optim",
+ "tensa-tensor",
+ "tensa-vision-train",
+]
+
+[[package]]
+name = "tensa-autograd"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "tensa-core",
- "tensa-metal",
  "tensa-ops",
+ "tensa-tensor",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "tensa-core"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "safetensors",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
+name = "tensa-cpu"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "faer",
+ "half",
+ "pulp",
+ "rayon",
+ "tensa-core",
+]
+
+[[package]]
 name = "tensa-cuda"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "cudarc",
  "tensa-core",
@@ -4544,10 +5309,82 @@ dependencies = [
 ]
 
 [[package]]
-name = "tensa-metal"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+name = "tensa-data"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
+ "flume",
+ "hound",
+ "image",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tensa-graph"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "blake3",
+ "rayon",
+ "tensa-autograd",
+ "tensa-core",
+ "tensa-cpu",
+ "tensa-metal",
+ "tensa-tensor",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tensa-import"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tensa-autograd",
+ "tensa-core",
+ "tensa-nn",
+ "tensa-tensor",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tensa-lm-train"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "blake3",
+ "config",
+ "half",
+ "memmap2",
+ "minijinja",
+ "minijinja-contrib",
+ "parquet",
+ "regex",
+ "safetensors",
+ "serde",
+ "serde_json",
+ "tensa-autograd",
+ "tensa-core",
+ "tensa-graph",
+ "tensa-metal",
+ "tensa-nn",
+ "tensa-ops",
+ "tensa-optim",
+ "tensa-tensor",
+ "thiserror 2.0.21",
+ "tokenizers",
+ "tracing",
+]
+
+[[package]]
+name = "tensa-metal"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "blake3",
  "dispatch2",
  "objc2",
  "objc2-foundation",
@@ -4558,29 +5395,59 @@ dependencies = [
 
 [[package]]
 name = "tensa-metal-build"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+
+[[package]]
+name = "tensa-nn"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "tensa-autograd",
+ "tensa-core",
+ "tensa-tensor",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "tensa-ops"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
+ "half",
+ "rayon",
+ "serde",
+ "serde_json",
  "tensa-core",
+ "tensa-cpu",
  "tensa-metal",
  "tensa-metal-build",
 ]
 
 [[package]]
+name = "tensa-optim"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "rayon",
+ "tensa-autograd",
+ "tensa-core",
+ "tensa-cpu",
+ "tensa-nn",
+ "tensa-tensor",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "tensa-runtime"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
  "tensa-core",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",
@@ -4588,8 +5455,8 @@ dependencies = [
 
 [[package]]
 name = "tensa-server"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "ace-music-metal-runtime",
  "ace-music-pipeline",
@@ -4598,8 +5465,12 @@ dependencies = [
  "arc-swap",
  "axum",
  "base64 0.22.1",
+ "blake3",
  "cohere-transcribe",
  "cohere-transcribe-core",
+ "dashmap",
+ "dirs",
+ "embedding-gemma2",
  "fish-atd",
  "fish-audio-encoder",
  "fish-duplex",
@@ -4619,26 +5490,62 @@ dependencies = [
  "qwen4-rs-core",
  "qwen4-rs-engine",
  "qwen4-rs-tokenizer",
+ "reqwest",
  "rusqlite",
  "secrecy",
  "serde",
  "serde_json",
+ "sha2",
  "strands-decider",
  "tempfile",
  "tensa",
  "tensa-core",
+ "tensa-lm-train",
+ "tensa-ops",
  "tensa-runtime",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
  "unlimited-svg",
  "unlimited-svg-core",
+ "url",
  "uuid",
  "voxcpm-rs-core",
  "wan-core",
  "wan-pipeline",
+]
+
+[[package]]
+name = "tensa-tensor"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "half",
+ "rayon",
+ "realfft",
+ "rustfft",
+ "safetensors",
+ "tensa-core",
+ "tensa-cpu",
+ "tensa-metal",
+ "tensa-metal-build",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tensa-vision-train"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
+dependencies = [
+ "serde",
+ "tensa-autograd",
+ "tensa-core",
+ "tensa-nn",
+ "tensa-optim",
+ "tensa-tensor",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4652,6 +5559,7 @@ dependencies = [
  "clap",
  "cohere-transcribe",
  "futures-util",
+ "gemma4-rs",
  "ltx-pipeline",
  "qwen4-rs-core",
  "qwen4-rs-tokenizer",
@@ -4674,11 +5582,31 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
+dependencies = [
+ "thiserror-impl 1.0.69",
+]
+
+[[package]]
+name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
 dependencies = [
- "thiserror-impl",
+ "thiserror-impl 2.0.21",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -4746,6 +5674,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiny-keccak"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c9d3793400a45f954c52e73d068316d76b6f4e36977e3fcebb13a2721e80237"
+dependencies = [
+ "crunchy",
+]
+
+[[package]]
 name = "tinystr"
 version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4789,7 +5726,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spm_precompiled",
- "thiserror",
+ "thiserror 2.0.21",
  "unicode-normalization-alignments",
  "unicode-segmentation",
  "unicode_categories",
@@ -5012,7 +5949,7 @@ checksum = "56e3fe0775abb70cbc66b077673efaa6dcaaf562728ff553d61e82537737a554"
 dependencies = [
  "crossbeam-channel",
  "symlink",
- "thiserror",
+ "thiserror 2.0.21",
  "time",
  "tracing-subscriber",
 ]
@@ -5108,7 +6045,7 @@ dependencies = [
  "log",
  "rand 0.9.5",
  "sha1",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5205,8 +6142,8 @@ checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 
 [[package]]
 name = "unlimited-svg"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "futures-util",
  "half",
@@ -5217,7 +6154,7 @@ dependencies = [
  "serde_json",
  "tensa-core",
  "tensa-metal",
- "thiserror",
+ "thiserror 2.0.21",
  "tokenizers",
  "tracing",
  "unlimited-svg-core",
@@ -5226,25 +6163,25 @@ dependencies = [
 
 [[package]]
 name = "unlimited-svg-core"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "image",
  "roxmltree",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "unlimited-svg-metal-runtime"
 version = "0.1.1"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "tensa-core",
  "tensa-metal",
  "tensa-metal-build",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
  "unlimited-svg-core",
 ]
@@ -5365,31 +6302,31 @@ dependencies = [
 
 [[package]]
 name = "voxcpm-au-timepitch"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "objc2-audio-toolbox",
  "objc2-core-audio-types",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "voxcpm-metal-runtime"
 version = "0.1.0"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "tensa-core",
  "tensa-metal",
  "tensa-metal-build",
  "tensa-ops",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "voxcpm-rs-core"
 version = "0.3.1"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "dirs",
  "getrandom 0.4.4",
@@ -5401,7 +6338,7 @@ dependencies = [
  "serde_json",
  "tensa-core",
  "tensa-metal",
- "thiserror",
+ "thiserror 2.0.21",
  "tokenizers",
  "tokio",
  "tracing",
@@ -5411,9 +6348,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "walkdir"
+version = "2.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
+dependencies = [
+ "same-file",
+ "winapi-util",
+]
+
+[[package]]
 name = "wan-core"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "safetensors",
@@ -5423,14 +6370,14 @@ dependencies = [
  "tensa-metal",
  "tensa-metal-build",
  "tensa-ops",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
 name = "wan-dit"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "tensa-core",
@@ -5440,8 +6387,8 @@ dependencies = [
 
 [[package]]
 name = "wan-pipeline"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "tensa-core",
@@ -5454,8 +6401,8 @@ dependencies = [
 
 [[package]]
 name = "wan-umt5"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "safetensors",
@@ -5467,8 +6414,8 @@ dependencies = [
 
 [[package]]
 name = "wan-vae"
-version = "0.6.2"
-source = "git+https://github.com/meritozh/tensa?branch=dev#5c2e9ada48e6709949f02c08c4473fa49a520025"
+version = "0.11.0"
+source = "git+https://github.com/tyrchen/tensa?tag=v0.11.0#68c0229e948eb4c559a331a4ee02d2cf401aeab7"
 dependencies = [
  "half",
  "tensa-core",
@@ -5651,6 +6598,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
 
 [[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys 0.52.0",
+]
+
+[[package]]
 name = "winapi-x86_64-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5809,6 +6765,21 @@ dependencies = [
 
 [[package]]
 name = "windows-sys"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a3e1820f08b8513f676f7ab6c1f99ff312fb97b553d30ff4dd86f9f15728aa7"
+dependencies = [
+ "windows_aarch64_gnullvm 0.42.2",
+ "windows_aarch64_msvc 0.42.2",
+ "windows_i686_gnu 0.42.2",
+ "windows_i686_msvc 0.42.2",
+ "windows_x86_64_gnu 0.42.2",
+ "windows_x86_64_gnullvm 0.42.2",
+ "windows_x86_64_msvc 0.42.2",
+]
+
+[[package]]
+name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
@@ -5840,14 +6811,14 @@ version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973"
 dependencies = [
- "windows_aarch64_gnullvm",
- "windows_aarch64_msvc",
- "windows_i686_gnu",
+ "windows_aarch64_gnullvm 0.52.6",
+ "windows_aarch64_msvc 0.52.6",
+ "windows_i686_gnu 0.52.6",
  "windows_i686_gnullvm",
- "windows_i686_msvc",
- "windows_x86_64_gnu",
- "windows_x86_64_gnullvm",
- "windows_x86_64_msvc",
+ "windows_i686_msvc 0.52.6",
+ "windows_x86_64_gnu 0.52.6",
+ "windows_x86_64_gnullvm 0.52.6",
+ "windows_x86_64_msvc 0.52.6",
 ]
 
 [[package]]
@@ -5861,15 +6832,33 @@ dependencies = [
 
 [[package]]
 name = "windows_aarch64_gnullvm"
+version = "0.42.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "597a5118570b68bc08d8d59125332c54f1ba9d9adeedeef5b99b02ba2b0698f8"
+
+[[package]]
+name = "windows_aarch64_gnullvm"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3"
 
 [[package]]
 name = "windows_aarch64_msvc"
+version = "0.42.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e08e8864a60f06ef0d0ff4ba04124db8b0fb3be5776a5cd47641e942e58c4d43"
+
+[[package]]
+name = "windows_aarch64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469"
+
+[[package]]
+name = "windows_i686_gnu"
+version = "0.42.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c61d927d8da41da96a81f029489353e68739737d3beca43145c8afec9a31a84f"
 
 [[package]]
 name = "windows_i686_gnu"
@@ -5885,9 +6874,21 @@ checksum = "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66"
 
 [[package]]
 name = "windows_i686_msvc"
+version = "0.42.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44d840b6ec649f480a41c8d80f9c65108b92d89345dd94027bfe06ac444d1060"
+
+[[package]]
+name = "windows_i686_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66"
+
+[[package]]
+name = "windows_x86_64_gnu"
+version = "0.42.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8de912b8b8feb55c064867cf047dda097f92d51efad5b491dfb98f6bbb70cb36"
 
 [[package]]
 name = "windows_x86_64_gnu"
@@ -5897,9 +6898,21 @@ checksum = "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78"
 
 [[package]]
 name = "windows_x86_64_gnullvm"
+version = "0.42.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26d41b46a36d453748aedef1486d5c7a85db22e56aff34643984ea85514e94a3"
+
+[[package]]
+name = "windows_x86_64_gnullvm"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
+
+[[package]]
+name = "windows_x86_64_msvc"
+version = "0.42.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9aec5da331524158c6d1a4ac0ab1541149c0b9505fde06423b02f5ef0106b9f0"
 
 [[package]]
 name = "windows_x86_64_msvc"
@@ -5955,7 +6968,7 @@ dependencies = [
  "serde_with",
  "statrs",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-retry",
  "tokio_with_wasm",
@@ -5985,14 +6998,14 @@ dependencies = [
  "getrandom 0.4.4",
  "heapify",
  "itertools",
- "lz4_flex",
+ "lz4_flex 0.13.2",
  "more-asserts",
  "rand 0.10.5",
  "regex",
  "safe-transmute",
  "serde",
  "static_assertions",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
@@ -6019,7 +7032,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tokio_with_wasm",
@@ -6057,7 +7070,7 @@ dependencies = [
  "serde_json",
  "shellexpand",
  "sysinfo",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tokio_with_wasm",
@@ -6193,6 +7206,34 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "8.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.1+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
+dependencies = [
+ "cc",
+ "pkg-config",
+]
 
 [[package]]
 name = "zune-core"

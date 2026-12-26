@@ -325,9 +325,9 @@ pub fn check_availability() -> EngineAvailability {
     let (tensa_ready, tensa_path, tensa_version, tensa_note) = match tensa_bin {
         Some(p) => {
             let note = if is_tensa_host_stale(&p) {
-                "Binary is older than engines/tensa-host/src — run ./scripts/build-engines.sh to rebuild.".to_owned()
+                "Binary is older than the Tensa host build inputs — run ./scripts/build-engines.sh to rebuild.".to_owned()
             } else {
-                "Linked directly against meritozh/tensa (dev) crates (single-process multi-model runtime).".to_owned()
+                "Linked directly against tyrchen/tensa crates (single-process multi-model runtime).".to_owned()
             };
             (
                 true,
@@ -795,7 +795,7 @@ fn start_real_tensa(
 
     if is_tensa_host_stale(&bin) {
         push_log(
-            "Warning · tensamo-tensa-host binary is older than engines/tensa-host/src — run ./scripts/build-engines.sh to apply latest fixes.",
+            "Warning · tensamo-tensa-host binary is older than the Tensa host build inputs — run ./scripts/build-engines.sh to apply latest fixes.",
         );
     }
 
@@ -1271,6 +1271,7 @@ fn is_tensa_host_stale(bin: &Path) -> bool {
     let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let sources = [
         manifest_root.join("engines/tensa-host/Cargo.toml"),
+        manifest_root.join("engines/tensa-host/Cargo.lock"),
         manifest_root.join("engines/tensa-host/src/main.rs"),
         manifest_root.join("engines/tensa-host/src/hub.rs"),
     ];
