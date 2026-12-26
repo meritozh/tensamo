@@ -327,19 +327,19 @@ pub fn check_availability() -> EngineAvailability {
             let note = if is_tensa_host_stale(&p) {
                 "Binary is older than the Tensa host build inputs — run ./scripts/build-engines.sh to rebuild.".to_owned()
             } else {
-                "Linked directly against tyrchen/tensa crates (single-process multi-model runtime).".to_owned()
+                "Uses tensa-server’s TensaHost for all local models.".to_owned()
             };
             (
                 true,
                 p.display().to_string(),
-                "0.1.0 (library host)".to_owned(),
+                "0.12.0 (tensa-server)".to_owned(),
                 note,
             )
         }
         None => (
             false,
             String::new(),
-            "0.1.0".to_owned(),
+            "0.12.0".to_owned(),
             "Not compiled yet — install Xcode MetalToolchain (`xcodebuild -downloadComponent MetalToolchain`) then run `scripts/build-engines.sh`.".to_owned(),
         ),
     };

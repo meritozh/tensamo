@@ -14,34 +14,25 @@ name = "tensamo-tensa-host"
 path = "src/main.rs"
 
 [dependencies]
-# Enable all default model capabilities so users can download and load any Tensa model at runtime.
-tensa = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
-tensa-core = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
-tensa-runtime = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
-tensa-server = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
-ace-music-rs-core = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
-cohere-transcribe = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
-gemma4-rs = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
-ltx-pipeline = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
-qwen4-rs-core = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
-qwen4-rs-tokenizer = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
-unlimited-svg-core = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
-wan-core = { git = "https://github.com/tyrchen/tensa", tag = "v0.11.0" }
+tensa-server = { git = "https://github.com/tyrchen/tensa", tag = "v0.12.0" }
 
 anyhow = "1"
-arc-swap = "1.9"
 axum = "0.8"
 clap = { version = "4.6", features = ["derive", "env"] }
 futures-util = "0.3"
+objc2-metal = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "http2", "system-proxy"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "fs", "io-util"] }
-tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
 lto = "thin"

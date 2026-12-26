@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import type { LayoutTreeNode } from "nsh/test";
-import { Engines } from "tensamo-native";
+import { Engines, Models } from "tensamo-native";
 import {
   buildAutoTuneCandidates,
   defaultTuningForHardware,
@@ -11,7 +11,21 @@ import {
   mergeLocalAndCatalog,
   normalizeCustomModelId,
 } from "./src/engines/catalog";
-import { shutdownForQuit } from "./src/store/appStore";
+import { parsePrometheus, shutdownForQuit } from "./src/store/appStore";
+
+test("Tensa telemetry uses family totals and retains active checkpoint rates", () => {
+  const metrics = parsePrometheus(`
+    gemma4_requests_total{model="a",family="gemma4"} 3
+    gemma4_requests_total{model="b",family="gemma4"} 5
+    tensa_gemma4_requests_total 8
+    gemma4_decode_tok_per_sec{model="a",family="gemma4"} 42.5
+    gemma4_decode_tok_per_sec{model="b",family="gemma4"} 0
+    qwen4_requests_total 2
+  `);
+  expect(metrics.gemma4_requests_total).toBe(8);
+  expect(metrics.gemma4_decode_tok_per_sec).toBe(42.5);
+  expect(metrics.qwen4_requests_total).toBe(2);
+});
 
 function findNodeByTestId(
   nodes: LayoutTreeNode[],
@@ -386,13 +400,27 @@ test("auto-starts resident Tensa daemon in 0 GB standby, auto-loads on request, 
   }
 });
 
+// Both benchmarks call /v1/chat/completions. The first local model may be ASR.
+function chatBenchmarkStorage() {
+  const chat = mergeLocalAndCatalog(Models.scanLocal()).find(
+    (model) => model.isLocal && model.capability === "chat" && model.supportedEngines.includes("tensa"),
+  );
+  if (!chat) throw new Error("A local Tensa chat model is required for the live benchmark");
+  return {
+    "tensamo.settings.v1": JSON.stringify({
+      ...JSON.parse(TEST_STORAGE["tensamo.settings.v1"]),
+      modelId: chat.id,
+    }),
+  };
+}
+
 test("runs live Measure benchmark over authenticated ephemeral loopback", async () => {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 396,
     height: 680,
     network: "live",
-    storage: TEST_STORAGE,
+    storage: chatBenchmarkStorage(),
   });
 
   try {
@@ -432,7 +460,7 @@ test("auto-tune sweeps candidates and automatically restarts the daemon with the
     width: 396,
     height: 680,
     network: "live",
-    storage: TEST_STORAGE,
+    storage: chatBenchmarkStorage(),
   });
 
   try {

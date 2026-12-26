@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds engines/bin/tensamo-tensa-host (linking upstream Tensa).
+# Builds engines/bin/tensamo-tensa-host (linking upstream tensa-server).
 # Idempotent: skips rebuilding when the binary exists and all source/lockfile inputs are unchanged.
 # Pass --force (or FORCE=1) to rebuild without changing the locked dependencies.
 set -euo pipefail
@@ -68,7 +68,7 @@ if ! xcrun -f metal >/dev/null 2>&1 || ! xcodebuild -showComponent MetalToolchai
   exit 1
 fi
 
-echo "==> Building tensamo-tensa-host with upstream Tensa..."
+echo "==> Building tensamo-tensa-host with upstream tensa-server..."
 cargo build --release --locked --manifest-path "$HOST_DIR/Cargo.toml"
 
 BIN="$HOST_DIR/target/release/tensamo-tensa-host"

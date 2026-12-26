@@ -833,6 +833,58 @@ fn is_hex_blob(s: &str) -> bool {
     (40..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Tensa 0.12 requires indexed shards to resolve inside the checkpoint directory.
+/// Give it a private, same-volume view of a standard HF snapshot without changing
+/// the cache. Never follow a shard link into a different repository or directory.
+pub fn indexed_snapshot_view(dir: &Path, data_dir: &Path) -> Result<Option<tempfile::TempDir>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !dir.join("model.safetensors.index.json").is_file() {
+        return Ok(None);
+    }
+    let dir = dir.canonicalize()?;
+    let Some(snapshots) = dir.parent().filter(|p| p.ends_with("snapshots")) else {
+        return Ok(None);
+    };
+    let Some(repo) = snapshots.parent().filter(|p| {
+        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("models--"))
+    }) else {
+        return Ok(None);
+    };
+    let files = fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    if !files.iter().any(|f| {
+        let path = f.path();
+        path.extension().is_some_and(|e| e == "safetensors") && path.is_symlink()
+    }) {
+        return Ok(None);
+    }
+    let blobs = repo.join("blobs");
+    let view = tempfile::Builder::new()
+        .prefix("hf-snapshot-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(data_dir)?;
+    for file in files {
+        let path = file.path();
+        // Preserve nested assets such as Cohere's alignment tokenizer.
+        if file.file_type()?.is_dir() {
+            std::os::unix::fs::symlink(&path, view.path().join(file.file_name()))?;
+            continue;
+        }
+        if !path.is_file() {
+            continue;
+        }
+        let source = path.canonicalize()?;
+        let in_blobs = source.parent() == Some(&blobs)
+            && source.file_name().and_then(|n| n.to_str()).is_some_and(is_hex_blob);
+        if !in_blobs && source.parent() != Some(&dir) {
+            bail!("unexpected Hugging Face snapshot link: {}", path.display());
+        }
+        fs::hard_link(&source, view.path().join(file.file_name()))
+            .with_context(|| format!("cannot hard-link {} into {}", path.display(), data_dir.display()))?;
+    }
+    Ok(Some(view))
+}
+
 fn bearer(token: &SecretString) -> Result<HeaderValue> {
     let mut val = HeaderValue::from_str(&format!("Bearer {}", token.expose_secret()))?;
     val.set_sensitive(true);

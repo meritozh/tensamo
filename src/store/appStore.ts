@@ -118,7 +118,7 @@ const DEFAULT_HW: HardwareProfile = {
 const DEFAULT_AVAIL: EngineAvailability = {
   tensaReady: false,
   tensaPath: "",
-  tensaVersion: "0.1.0",
+  tensaVersion: "0.12.0",
   tensaNote: "",
 };
 
@@ -1512,7 +1512,7 @@ function updateMetricsSample(
   });
 }
 
-function parsePrometheus(text: string): Record<string, number> {
+export function parsePrometheus(text: string): Record<string, number> {
   const out: Record<string, number> = {};
   for (const rawLine of text.split("\n")) {
     const line = rawLine.trim();
@@ -1521,7 +1521,11 @@ function parsePrometheus(text: string): Record<string, number> {
     if (idx <= 0) continue;
     const keyPart = line.slice(0, idx).split("{")[0];
     const val = Number(line.slice(idx + 1));
-    if (Number.isFinite(val)) out[keyPart] = val;
+    if (!Number.isFinite(val)) continue;
+    // Multi-chat hosts publish tensa_* totals and labelled per-model samples.
+    // Use the totals for counters and the peak across models for rate gauges.
+    const key = keyPart.replace(/^tensa_/, "");
+    out[key] = Math.max(out[key] ?? val, val);
   }
   return out;
 }
