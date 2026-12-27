@@ -1,4 +1,4 @@
-import type { LocalModelInfo } from "tensamo-native";
+import { Models, type LocalModelInfo } from "tensamo-native";
 
 export type EngineId = "tensa";
 
@@ -37,8 +37,11 @@ export interface ModelDescriptor {
   compatibilityNote?: string;
 }
 
+const missingAdapter =
+  "This build does not include this family. Add its tensa-* crate and register an adapter to enable it.";
+
 /** Curated first-class Tensa MLX models (metadata only — never auto-downloaded). */
-export const CURATED_MODELS: ModelDescriptor[] = [
+const catalog: Omit<ModelDescriptor, "supportedEngines" | "compatibilityNote">[] = [
   {
     id: "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
     name: "Qwen4-35B-A3B",
@@ -59,7 +62,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     hasVision: false,
     hasMtp: true,
     hasPle: true,
-    supportedEngines: ["tensa"],
     isLocal: false,
   },
   {
@@ -84,7 +86,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     hasVision: true,
     hasMtp: false,
     hasPle: true,
-    supportedEngines: ["tensa"],
     isLocal: false,
   },
   {
@@ -108,7 +109,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     hasVision: false,
     hasMtp: false,
     hasPle: false,
-    supportedEngines: ["tensa"],
     isLocal: false,
   },
   {
@@ -132,7 +132,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     hasVision: false,
     hasMtp: false,
     hasPle: false,
-    supportedEngines: ["tensa"],
     isLocal: false,
   },
   {
@@ -156,7 +155,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     hasVision: false,
     hasMtp: false,
     hasPle: false,
-    supportedEngines: ["tensa"],
     isLocal: false,
   },
   {
@@ -180,7 +178,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     hasVision: true,
     hasMtp: false,
     hasPle: false,
-    supportedEngines: ["tensa"],
     isLocal: false,
   },
   {
@@ -204,7 +201,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     hasVision: false,
     hasMtp: false,
     hasPle: false,
-    supportedEngines: ["tensa"],
     isLocal: false,
   },
   {
@@ -228,7 +224,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     hasVision: false,
     hasMtp: false,
     hasPle: false,
-    supportedEngines: ["tensa"],
     isLocal: false,
   },
   {
@@ -252,10 +247,18 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     hasVision: true,
     hasMtp: false,
     hasPle: true,
-    supportedEngines: ["tensa"],
     isLocal: false,
   },
 ];
+
+export const CURATED_MODELS = catalog.map((model): ModelDescriptor => {
+  const enabled = Models.supports(model.architecture, model.id);
+  return {
+    ...model,
+    supportedEngines: enabled ? ["tensa"] : [],
+    compatibilityNote: enabled ? undefined : missingAdapter,
+  };
+});
 
 export function modelCapability(
   model: Pick<ModelDescriptor, "architecture" | "capability" | "id">,
@@ -375,11 +378,14 @@ export function createCustomModelDescriptor(id: string): ModelDescriptor {
   const capability = modelCapability({ architecture, id });
   const isAsr = capability === "asr";
   const isMedia = capability !== "chat";
-  const supportedEngines: EngineId[] = format === "gguf" ? [] : ["tensa"];
+  const supported = Models.supports(architecture, id);
+  const supportedEngines: EngineId[] = format !== "gguf" && supported ? ["tensa"] : [];
   const compatibilityNote =
     format === "gguf"
       ? "Tensa requires safetensors/MLX checkpoints (GGUF is not supported)."
-      : undefined;
+      : supported
+        ? undefined
+        : missingAdapter;
 
   const paramMatch = lower.match(/(\d+(?:\.\d+)?)b(?![a-z0-9])/);
   const totalParamsB = isAsr
@@ -546,10 +552,10 @@ export function mergeLocalAndCatalog(
       hasVision: curated ? curated.hasVision : lm.hasVision,
       hasMtp: curated ? lm.hasMtp || curated.hasMtp : lm.hasMtp,
       hasPle,
-      supportedEngines: engines.length > 0 ? engines : curated?.supportedEngines ?? [],
+      supportedEngines: curated?.compatibilityNote ? [] : engines,
       isLocal: true,
       localPath: lm.path,
-      compatibilityNote: lm.compatibilityNote || undefined,
+      compatibilityNote: lm.compatibilityNote || curated?.compatibilityNote || undefined,
     });
   }
 

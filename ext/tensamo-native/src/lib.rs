@@ -4,6 +4,9 @@
 //! supervision (private ephemeral loopback IPC), and automatic Magpie gateway
 //! registration to the TSX layer.
 
+mod adapters;
+mod host;
+mod hub;
 mod hardware;
 mod magpie;
 mod models;
@@ -54,6 +57,11 @@ impl Models {
         models::scan_local_models()
     }
 
+    /// Checks the embedded registry before offering a remote checkpoint.
+    pub fn supports(architecture: String, id: String) -> bool {
+        adapters::detect(&architecture, &id).is_some()
+    }
+
     /// Inspects a specific model directory or GGUF file path.
     pub fn inspect_path(path: String) -> Result<LocalModelInfo, String> {
         models::inspect_model_path(&path)
@@ -66,7 +74,7 @@ pub struct Engines;
 
 #[module]
 impl Engines {
-    /// Checks whether the linked Tensa host binary is present.
+    /// Reports compiled Tensa adapters.
     pub fn availability() -> EngineAvailability {
         supervisor::check_availability()
     }
@@ -76,13 +84,12 @@ impl Engines {
         supervisor::start_engine(config)
     }
 
-    /// Stops the active engine (`force = true` sends SIGKILL) and marks Magpie provider offline.
+    /// Drains the active engine and marks Magpie provider offline.
     pub fn stop(force: bool) -> Result<SupervisorSnapshot, String> {
         supervisor::stop_engine(force)
     }
 
-    /// Synchronously stops all supervised engine process groups and waits (escalating to SIGKILL)
-    /// before Tensamo exits so GPU/RAM memory is immediately reclaimed.
+    /// Waits for the embedded host to release its models before Tensamo exits.
     pub fn shutdown(timeout_ms: u32) -> SupervisorSnapshot {
         supervisor::shutdown_blocking(timeout_ms)
     }

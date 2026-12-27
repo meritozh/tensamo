@@ -7,24 +7,18 @@ cd "$ROOT"
 echo "==> Staging macOS HIG app icon..."
 "$ROOT/scripts/prepare-icon.sh" macos
 
-if [[ -f "$ROOT/engines/tensa-host/Cargo.toml" ]]; then
-  echo "==> Building tensamo-tensa-host..."
-  "$ROOT/scripts/build-engines.sh"
+echo "==> Checking Apple Metal Toolchain for embedded Tensa..."
+if ! xcrun -f metal >/dev/null 2>&1 || ! xcodebuild -showComponent MetalToolchain 2>/dev/null | grep -Eiq 'status:[[:space:]]*installed([[:space:]]|$)'; then
+  echo "ERROR: Apple Metal Toolchain is required to compile Tensa's Metal shaders."
+  echo "Install it once with:"
+  echo "  xcodebuild -downloadComponent MetalToolchain"
+  exit 1
 fi
 
 echo "==> Packaging Tensamo.app with nsh..."
 nsh package --target macos --arch arm64
 
 APP="$ROOT/.nsh/out/Tensamo.app"
-ENGINES_RES="$APP/Contents/Resources/engines"
-mkdir -p "$ENGINES_RES"
-
-if [[ -x "$ROOT/engines/bin/tensamo-tensa-host" ]]; then
-  echo "==> Embedding tensamo-tensa-host into $ENGINES_RES"
-  cp "$ROOT/engines/bin/tensamo-tensa-host" "$ENGINES_RES/tensamo-tensa-host"
-else
-  echo "NOTE: engines/bin/tensamo-tensa-host not found (run scripts/build-engines.sh to embed Tensa)."
-fi
 
 if [[ -d "$ROOT/magpie-plugin" ]]; then
   PLUGIN_RES="$APP/Contents/Resources/magpie-plugin"

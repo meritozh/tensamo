@@ -133,9 +133,16 @@ fn resolve_latest_snapshot(model_root: &Path) -> Option<PathBuf> {
         let refs_main = model_root.join("refs/main");
         if let Ok(rev) = fs::read_to_string(&refs_main) {
             let rev = rev.trim();
-            let candidate = snapshots.join(rev);
-            if candidate.is_dir() {
-                return Some(candidate);
+            if !rev.is_empty()
+                && !rev.contains('/')
+                && !rev.contains('\\')
+                && rev != "."
+                && rev != ".."
+            {
+                let candidate = snapshots.join(rev);
+                if candidate.is_dir() {
+                    return Some(candidate);
+                }
             }
         }
         if let Some(found) = fs::read_dir(&snapshots)
@@ -485,50 +492,29 @@ pub fn model_capability(arch: &str, id: &str) -> &'static str {
 }
 
 fn classify_engines(arch: &str, format: &str, repo: &str) -> (Vec<String>, String) {
-    let a = arch.to_ascii_lowercase();
-    let r = repo.to_ascii_lowercase();
-    let mut engines = Vec::new();
-
-    // Tensa's Metal host compiles all default Tensa model families unconditionally so users
-    // choose which models to download and load at runtime.
-    let is_tensa_family = a.contains("qwen4")
-        || a.contains("gemma4")
-        || a.contains("cohere_asr")
-        || a.contains("cohere_transcribe")
-        || a.contains("voxcpm")
-        || a.contains("index_tts")
-        || a.contains("ace_music")
-        || a.contains("ltx")
-        || a.contains("wan")
-        || a.contains("flux_schnell")
-        || a.contains("unlimited_svg")
-        || a.contains("fish_realtime")
-        || a.contains("strands_decider")
-        || r.contains("qwen4")
-        || r.contains("gemma-4")
-        || r.contains("gemma4")
-        || r.contains("cohere-transcribe")
-        || r.contains("voxcpm")
-        || r.contains("indextts")
-        || r.contains("ace-music")
-        || r.contains("ltx-2")
-        || r.contains("wan_2.2")
-        || r.contains("wan-2.2")
-        || r.contains("flux.1-schnell")
-        || r.contains("unlimited-svg")
-        || r.contains("realtime1-mini")
-        || r.contains("strands-decider");
-    let tensa_ok = is_tensa_family && format == "mlx";
-
-    if tensa_ok {
-        engines.push("tensa".to_owned());
+    if format != "mlx" {
+        return (vec![], format!("Tensa requires safetensors weights, found {format}."));
     }
-
-    let note = if !tensa_ok {
-        format!("Architecture '{arch}' ({format}) is not supported by Tensa (requires MLX/safetensors Tensa checkpoint).")
+    if crate::adapters::detect(arch, repo).is_some() {
+        (vec!["tensa".into()], String::new())
     } else {
-        String::new()
-    };
+        (vec![], format!("No adapter for '{arch}' is compiled into this build. Enable its tensa-* crate and adapter."))
+    }
+}
 
-    (engines, note)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn classification_matches_compiled_adapters() {
+        for (arch, enabled) in [
+            ("gemma4", cfg!(feature="gemma4")), ("qwen4", cfg!(feature="qwen4")),
+            ("cohere_asr", cfg!(feature="cohere-asr")), ("voxcpm",false), ("qwen3",false)
+        ] {
+            let (engines,note) = classify_engines(arch,"mlx","test");
+            assert_eq!(!engines.is_empty(),enabled);
+            assert_eq!(note.is_empty(),enabled);
+            assert!(classify_engines(arch,"gguf","test").0.is_empty());
+        }
+    }
 }

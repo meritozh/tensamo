@@ -471,8 +471,8 @@ export function MainPanel() {
 
           <If
             when={
-              selectedModel().compatibilityNote &&
-              !selectedModel().supportedEngines.includes("tensa")
+              !selectedModel().supportedEngines.includes("tensa") &&
+              selectedModel().compatibilityNote
             }
           >
             {(note) => (

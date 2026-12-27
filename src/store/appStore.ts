@@ -118,7 +118,7 @@ const DEFAULT_HW: HardwareProfile = {
 const DEFAULT_AVAIL: EngineAvailability = {
   tensaReady: false,
   tensaPath: "",
-  tensaVersion: "0.12.0",
+  tensaVersion: "0.14.0",
   tensaNote: "",
 };
 
@@ -620,7 +620,7 @@ export function selectModel(modelId: string) {
   tuningSig.set(defaultTuningForHardware(hardwareSig(), m, goalSig()));
   persistSettings();
   // In multi-model daemon mode, switching between already-registered local models does NOT restart the daemon.
-  if (isServerRunning() && !supervisorSig().registeredModels.includes(modelId) && m.isLocal) {
+  if (isServerRunning() && m.supportedEngines.includes("tensa") && !supervisorSig().registeredModels.includes(modelId) && m.isLocal) {
     void restartServer();
   }
 }
@@ -837,6 +837,10 @@ export function startServer(
   lazyLoadOverride?: boolean,
 ): boolean {
   const model = selectedModel();
+  if (!model.supportedEngines.includes("tensa")) {
+    showNotice(model.compatibilityNote || availabilitySig().tensaNote);
+    return false;
+  }
   const tuning = overrideTuning ?? tuningSig();
   const lazy = lazyLoadOverride ?? lazyLoadSig();
   const effectiveContext = recommendation().active.memory.effectiveContext;

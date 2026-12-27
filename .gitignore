@@ -1,6 +1,4 @@
 .nsh/
 target/
 apple/build/
-engines/bin/
-engines/tensa-host/target/
 .DS_Store

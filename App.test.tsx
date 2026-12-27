@@ -27,6 +27,19 @@ test("Tensa telemetry uses family totals and retains active checkpoint rates", (
   expect(metrics.qwen4_requests_total).toBe(2);
 });
 
+test("only compiled model families are offered for inference", () => {
+  const catalog = mergeLocalAndCatalog([]);
+  const unavailable = catalog.filter((model) => !["gemma4", "qwen4", "cohere_asr"].includes(model.architecture));
+  expect(unavailable.length).toBe(6);
+  for (const model of unavailable) {
+    expect(model.supportedEngines).toEqual([]);
+    expect(model.compatibilityNote?.includes("adapter")).toBe(true);
+    expect(createCustomModelDescriptor(model.id).supportedEngines).toEqual([]);
+  }
+  expect(Engines.availability().tensaPath).toBe("embedded");
+  expect(Engines.availability().tensaVersion).toBe("0.14.0 (embedded)");
+});
+
 function findNodeByTestId(
   nodes: LayoutTreeNode[],
   testID: string,

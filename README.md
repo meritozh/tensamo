@@ -4,9 +4,9 @@ A native macOS menu-bar local multi-model daemon built with [nsh.dev](https://ns
 
 ## Highlights
 
-- **Single-Process Multi-Model Tensa Daemon (Zero External CLI Dependencies)**
-  - **Tensa (`engines/tensa-host`)**: Links only `tensa-server` from [Tensa v0.12.0](https://github.com/tyrchen/tensa/releases/tag/v0.12.0) into an isolated release host binary, sharing Tensamo's unified `HF_ENDPOINT` / local ModelScope mirror adapter.
-  - Registers **all locally installed runnable Tensa checkpoints** (Qwen4, Gemma 4, Cohere ASR, VoxCPM2, IndexTTS 2.5, FLUX.1 Schnell, ACE-Music, LTX-2.5, Wan 2.2, Unlimited-SVG, Strands Decider, Fish Realtime) into one shared `tensa_server::host::TensaHost`.
+- **Embedded Tensa 0.14.0**
+  - The native module links the crates.io releases of `tensa-server`, `tensa`, `tensa-runtime`, `tensa-core` and the enabled model crates. The app owns one in-process `TensaHost` and one shared Metal model manager.
+  - The default build registers local Gemma 4, Qwen4 and Cohere ASR checkpoints. Other catalog entries show their compatibility status.
   - Supports **simultaneous multi-model GPU residency** within the shared Metal working-set budget, with automatic LRU eviction when memory pressure requires it.
 - **Resident Auto-Start + On-Demand Load + Per-Model Idle TTL Unload**
   - Starts automatically in `0 GB` GPU standby whenever Tensamo is open, exposing all local runnable models immediately as available.
@@ -24,13 +24,25 @@ A native macOS menu-bar local multi-model daemon built with [nsh.dev](https://ns
 
 ## Tensa compatibility
 
-Tensa v0.12.0 supports Gemma 4 MLX checkpoints with mixed 4-, 5-, 6- and 8-bit weights, including `unsloth/gemma-4-E4B-it-UD-MLX-4bit`. Metal inference reads packed 5- and 6-bit weights directly, preserving their original scales and biases. The speed chart uses average decode throughput when per-token metrics are unavailable.
+Tensa 0.14.0 supports Gemma 4 MLX checkpoints with mixed 4-, 5-, 6- and 8-bit weights, including `unsloth/gemma-4-E4B-it-UD-MLX-4bit`. Metal inference reads packed 5- and 6-bit weights directly, preserving their original scales and biases. The speed chart uses average decode throughput when per-token metrics are unavailable.
 
-For indexed checkpoints, Tensa 0.12 rejects shard symlinks that point outside the snapshot. Tensamo creates a temporary directory of hard links to the same repository’s Hugging Face blobs and removes it on graceful shutdown. The cache and engine data directory must be on the same filesystem for this to work.
+Tensa 0.14 rejects single-file and indexed weight symlinks that point outside the snapshot. Tensamo creates a temporary directory of hard links to the same repository’s Hugging Face blobs and removes it on graceful shutdown. The cache and engine data directory must be on the same filesystem for this to work.
 
-The native supervisor passes `TENSAMO_API_KEY` to the host. Only `/health` is public when a key is configured. Use a Bearer token or `x-api-key` for `/metrics` and `/v1/*`. Chat requests accept the repository ID, its short name, and the `tensamo/` forms of both, in original or lowercase spelling.
+The supervisor creates a fresh token for each session. Only `/health` is public. Use a Bearer token or `x-api-key` for `/metrics` and `/v1/*`. Chat requests accept the repository ID, its short name, and the `tensamo/` forms of both, in original or lowercase spelling. A restart drains requests and unloads models before opening the next session.
 
-Tensa 0.12 exposes Qwen profile, MTP, PLE residency and context settings through a file-based configuration. Tensamo writes these options to a private temporary file in the engine data directory during registration. For standalone Fish ATD or thinker endpoints, Tensamo uses the server’s realtime plugin until all three components (ATD, thinker and VoxCPM) are available.
+| Cargo feature | Engine | API |
+| --- | --- | --- |
+| `gemma4` | `tensa-gemma4` | OpenAI chat completions and Anthropic messages, streaming, tools and optional inline images |
+| `qwen4` | `tensa-qwen4` | Text chat completions and messages, streaming, tools, runtime profiles and MTP |
+| `cohere-asr` | `tensa-cohere-asr` | Multipart WAV transcription at `/v1/audio/transcriptions` with JSON output |
+
+The supervisor chooses Hugging Face, a custom mirror, or the local ModelScope bridge per session. It sends the Hugging Face token only to the official endpoint.
+
+### Adding an engine
+
+1. Add the optional `tensa-*` dependency and feature to [the native manifest](ext/tensamo-native/Cargo.toml). Include the feature in `default` to ship it.
+2. Add a family module in [adapters](ext/tensamo-native/src/adapters/) with a checkpoint matcher, loader, and route registration. Chat models implement `Generate` and reuse the OpenAI and Anthropic handlers, request limits, and metrics.
+3. Register the feature-gated module and its `FAMILY` in [adapters/mod.rs](ext/tensamo-native/src/adapters/mod.rs). The registry drives discovery, availability, and host registration.
 
 ## Development
 
@@ -42,16 +54,18 @@ nsh check && nsh build && nsh test
 nsh run --target macos
 ```
 
-## Building & Packaging Tensa Engine
+## Building and packaging
 
-Cargo fetches Tensa directly from the upstream `v0.12.0` tag. The build script uses `engines/tensa-host/Cargo.lock` to pin commit `648a26a`. Pass `--force` to bypass the build script’s cache while keeping the locked dependencies.
+Use Apple Silicon, Xcode with MetalToolchain, Rust, and nsh 0.10.x. MetalToolchain is required for the native build, including development and tests. Install it once with `xcodebuild -downloadComponent MetalToolchain`.
 
-1. **Build linked Tensa host** (requires Apple Xcode Metal Toolchain):
-   ```bash
-   xcodebuild -downloadComponent MetalToolchain
-   ./scripts/build-engines.sh
-   ```
-2. **Package `Tensamo.app` with Tensa embedded**:
-   ```bash
-   ./scripts/package-macos.sh
-   ```
+```bash
+cargo test --manifest-path ext/tensamo-native/Cargo.toml
+bun test magpie-plugin/index.test.mjs
+./scripts/package-macos.sh
+```
+
+The packaging script prepares the app icon, checks MetalToolchain, runs `nsh package`, and bundles the Magpie plugin. The opt-in live test expects the Gemma checkpoint above, `CohereLabs/cohere-transcribe-2.0-nano`, and an English speech WAV.
+
+```bash
+TENSAMO_TEST_WAV=/path/to/speech.wav cargo test --manifest-path ext/tensamo-native/Cargo.toml --test embedded -- --ignored --nocapture
+```

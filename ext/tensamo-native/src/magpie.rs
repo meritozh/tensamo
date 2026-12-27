@@ -125,6 +125,9 @@ fn is_pid_alive(pid: i32) -> bool {
 }
 
 fn atomic_write_file(path: &Path, content: &[u8], mode: Option<u32>) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
@@ -133,7 +136,8 @@ fn atomic_write_file(path: &Path, content: &[u8], mode: Option<u32>) -> Result<(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("file");
-    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     if let Some(m) = mode {
@@ -246,6 +250,7 @@ fn write_runtime_stopped_at(path: &Path) -> Result<(), String> {
     let payload = json!({
         "version": 2,
         "status": "stopped",
+        "enginePid": 0,
         "models": [],
         "updatedAtMs": now_ms(),
     });
@@ -743,6 +748,7 @@ mod tests {
         let ready: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(ready["version"], 2);
         assert_eq!(ready["status"], "ready");
+        assert_eq!(ready["enginePid"], std::process::id());
         assert_eq!(ready["baseUrl"], "http://127.0.0.1:54321");
         assert_eq!(ready["token"], "sk-secret");
         assert_eq!(ready["model"]["id"], "unsloth/gemma-4-E4B-it-UD-MLX-4bit");
@@ -754,6 +760,7 @@ mod tests {
         assert_eq!(mode2, 0o600);
         let stopped: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(stopped["status"], "stopped");
+        assert_eq!(stopped["enginePid"], 0);
         assert!(stopped.get("token").is_none());
         let _ = fs::remove_dir_all(tmp);
     }
