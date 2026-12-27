@@ -56,7 +56,7 @@ nsh run --target macos
 
 ## Building and packaging
 
-Use Apple Silicon, Xcode with MetalToolchain, Rust, and nsh 0.10.x. MetalToolchain is required for the native build, including development and tests. Install it once with `xcodebuild -downloadComponent MetalToolchain`.
+Use Apple Silicon, Xcode with MetalToolchain, Rust, and nsh 0.11.x. MetalToolchain is required for the native build, including development and tests. Install it once with `xcodebuild -downloadComponent MetalToolchain`.
 
 ```bash
 cargo test --manifest-path ext/tensamo-native/Cargo.toml

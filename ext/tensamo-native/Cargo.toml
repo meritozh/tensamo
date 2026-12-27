@@ -12,7 +12,7 @@ async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
 futures-util = "0.3"
 libc = "0.2"
-nsh-core = "=0.10.0"
+nsh-core = "=0.11.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "http2", "system-proxy", "stream"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
