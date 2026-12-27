@@ -185,13 +185,14 @@ describe("magpie-plugin-tensamo", () => {
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch(req) {
+      async fetch(req) {
         const url = new URL(req.url);
         seen.push({
           method: req.method,
           path: url.pathname + url.search,
           auth: req.headers.get("authorization"),
           xApiKey: req.headers.get("x-api-key"),
+          ...(url.pathname === "/v1/chat/completions" ? { body: await req.json() } : {}),
         });
         if (url.pathname === "/v1/runtime/status") {
           const loadedCount = (gemmaState === "ready" ? 1 : 0) + (asrState === "ready" ? 1 : 0);
@@ -279,6 +280,13 @@ describe("magpie-plugin-tensamo", () => {
         ],
       });
 
+      const chatBody = {
+        model: "unsloth/gemma-4-E4B-it-UD-MLX-4bit",
+        messages: [{ role: "user", content: "Extract tags" }],
+        stream: true,
+        tool_choice: "required",
+        tools: [{ type: "function", function: { name: "submit", parameters: { type: "object" } } }],
+      };
       const chatRes = await loader.fetch("http://127.0.0.1:1/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -286,7 +294,7 @@ describe("magpie-plugin-tensamo", () => {
           "x-api-key": "stale-key",
           "content-type": "application/json",
         },
-        body: JSON.stringify({ model: "unsloth/gemma-4-E4B-it-UD-MLX-4bit", messages: [] }),
+        body: JSON.stringify(chatBody),
       });
       expect(chatRes.status).toBe(200);
       expect(await chatRes.json()).toEqual({ ok: true, path: "/v1/chat/completions" });
@@ -301,6 +309,7 @@ describe("magpie-plugin-tensamo", () => {
       expect(seen[0]).toEqual({
         method: "POST",
         path: "/v1/chat/completions",
+        body: chatBody,
         auth: "Bearer sk-secret-token",
         xApiKey: null,
       });

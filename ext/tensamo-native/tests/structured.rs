@@ -43,28 +43,65 @@ async fn structured_chat() -> anyhow::Result<()> {
         "messages":[{"role":"user","content":"What is 2 + 2? Return a JSON object with integer field answer."}],
         "response_format":{"type":"json_schema","json_schema":{"name":"sum","strict":true,
         "schema":{"type":"object","properties":{"answer":{"type":"integer"}},"required":["answer"],"additionalProperties":false}}}});
-    for stream in [true, false] {
-        body["stream"] = json!(stream);
-        let response = client
+    let post = |body: &Value| {
+        client
             .post(&url)
             .bearer_auth(Engines::internal_token())
-            .json(&body)
+            .json(body)
             .send()
-            .await?;
-        let code = response.status();
-        let result: Value = response.json().await?;
-        if stream {
-            assert_eq!(code, 400, "{result}");
-            assert!(
-                result["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("stream")
-            );
-        } else {
-            assert_eq!(code, 200, "{result}");
-            let raw = result["choices"][0]["message"]["content"].as_str().unwrap();
-            assert_eq!(serde_json::from_str::<Value>(raw)?, json!({"answer":4}));
+    };
+    let mut tool = json!({
+        "model":model, "temperature":0, "max_tokens":96, "enable_thinking":true,
+        "messages":[{"role":"user","content":"Do not call tools. Reply with a Markdown fenced JSON code block containing {\"tags\":[\"cobalt\"]}."}],
+        "tool_choice":"required",
+        "tools":[{"type":"function","function":{"name":"submit","parameters":{
+            "type":"object","properties":{"tags":{"type":"array","items":{"enum":["cobalt"]},"minItems":1,"maxItems":1}},
+            "required":["tags"],"additionalProperties":false
+        }}}]
+    });
+    for stream in [true, false] {
+        for (request, forced) in [(&mut body, false), (&mut tool, true)] {
+            request["stream"] = json!(stream);
+            let response = post(request).await?;
+            assert_eq!(response.status(), 200, "{}", response.text().await?);
+            let (message, reason) = if stream {
+                let raw = response.text().await?;
+                let mut events: Vec<_> = raw
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data: "))
+                    .collect();
+                assert_eq!(events.pop(), Some("[DONE]"), "{raw}");
+                let chunks = events
+                    .into_iter()
+                    .map(serde_json::from_str)
+                    .collect::<Result<Vec<Value>, _>>()?;
+                assert_eq!(chunks.len(), 3, "{raw}");
+                assert_eq!(chunks[0]["choices"][0]["delta"]["role"], "assistant");
+                (
+                    chunks[1]["choices"][0]["delta"].clone(),
+                    chunks[2]["choices"][0]["finish_reason"].clone(),
+                )
+            } else {
+                let result: Value = response.json().await?;
+                let choice = &result["choices"][0];
+                (choice["message"].clone(), choice["finish_reason"].clone())
+            };
+            if forced {
+                assert_eq!(reason, "tool_calls");
+                assert!(message["content"].as_str().unwrap_or_default().is_empty());
+                let function = &message["tool_calls"][0]["function"];
+                assert_eq!(function["name"], "submit");
+                assert_eq!(
+                    serde_json::from_str::<Value>(function["arguments"].as_str().unwrap())?,
+                    json!({"tags":["cobalt"]})
+                );
+            } else {
+                assert_eq!(reason, "stop");
+                assert_eq!(
+                    serde_json::from_str::<Value>(message["content"].as_str().unwrap())?,
+                    json!({"answer":4})
+                );
+            }
         }
     }
     for (format, max_tokens, expected, expected_err_type) in [
@@ -89,17 +126,15 @@ async fn structured_chat() -> anyhow::Result<()> {
     ] {
         body["response_format"] = format;
         body["max_tokens"] = json!(max_tokens);
-        let response = client
-            .post(&url)
-            .bearer_auth(Engines::internal_token())
-            .json(&body)
-            .send()
-            .await?;
-        let code = response.status();
-        let result: Value = response.json().await?;
-        assert_eq!(code, expected, "{result}");
-        assert!(result.get("choices").is_none());
-        assert_eq!(result["error"]["type"], expected_err_type, "{result}");
+        for stream in [false, true] {
+            body["stream"] = json!(stream);
+            let response = post(&body).await?;
+            let code = response.status();
+            let result: Value = response.json().await?;
+            assert_eq!(code, expected, "{result}");
+            assert!(result.get("choices").is_none());
+            assert_eq!(result["error"]["type"], expected_err_type, "{result}");
+        }
     }
     Ok(())
 }

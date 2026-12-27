@@ -13,6 +13,7 @@ use tokio::sync::mpsc::Sender;
 
 pub struct Request {
     pub format: ResponseFormat,
+    forced_tool: Option<String>,
     pub messages: Vec<Value>,
     pub tools: Vec<Value>,
     pub model: String,
@@ -25,6 +26,63 @@ pub struct Request {
     pub seed: Option<u64>,
     pub thinking: bool,
     pub stop: Vec<String>,
+}
+
+// With a fixed function the model only needs to generate its arguments. Native
+// tool channels and the JSON grammar are mutually exclusive in Tensa.
+fn forced_function<'a>(choice: &Value, tools: &'a [Value]) -> Result<Option<&'a Value>> {
+    let tool = match choice {
+        Value::Null => return Ok(None),
+        Value::String(s) if s == "auto" => return Ok(None),
+        Value::String(s) if s == "required" => {
+            ensure!(
+                tools.len() == 1,
+                "tool_choice required needs exactly one function or an explicit function name"
+            );
+            &tools[0]
+        }
+        Value::Object(_) if choice["type"] == "function" => {
+            let name = choice["function"]["name"]
+                .as_str()
+                .context("Missing tool_choice function name")?;
+            let mut matches = tools.iter().filter(|t| t["function"]["name"] == name);
+            let tool = matches.next().context("Unknown tool_choice function")?;
+            ensure!(matches.next().is_none(), "Ambiguous tool_choice function");
+            tool
+        }
+        _ => anyhow::bail!("Unsupported tool_choice"),
+    };
+    ensure!(tool["type"] == "function", "Expected a function tool");
+    Ok(Some(&tool["function"]))
+}
+
+fn function_format(name: &str, function: &Value) -> Result<ResponseFormat> {
+    ensure!(
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')),
+        "Invalid function name"
+    );
+    let mut schema = function
+        .get("parameters")
+        .cloned()
+        .unwrap_or_else(|| json!({"type":"object","additionalProperties":false}));
+    let params = schema
+        .as_object_mut()
+        .context("Expected a function parameters schema")?;
+    ensure!(
+        params.entry("type").or_insert(json!("object")) == "object",
+        "Function parameters must describe an object"
+    );
+    let format = ResponseFormat::JsonSchema {
+        name: name.into(),
+        description: function["description"].as_str().map(str::to_owned),
+        schema,
+        strict: true,
+    };
+    format.validate_bounds()?;
+    Ok(format)
 }
 
 fn text(content: &Value) -> String {
@@ -121,7 +179,7 @@ impl Request {
             messages.push(msg);
         }
         ensure!(!messages.is_empty(), "Missing message content");
-        let tools: Vec<Value> = body["tools"]
+        let mut tools: Vec<Value> = body["tools"]
             .as_array()
             .into_iter()
             .flatten()
@@ -173,7 +231,7 @@ impl Request {
             (0.0..=2.).contains(&temperature) && top_p > 0. && top_p <= 1.,
             "Invalid sampling parameters"
         );
-        let format = match body.get("response_format").filter(|v| !v.is_null()) {
+        let mut format = match body.get("response_format").filter(|v| !v.is_null()) {
             Some(v) => {
                 ensure!(!anthropic, "response_format requires /v1/chat/completions");
                 let f: ResponseFormat = serde_json::from_value(v.clone())
@@ -194,12 +252,36 @@ impl Request {
             }
             None => ResponseFormat::Text,
         };
+        let mut forced_tool = None;
+        if !anthropic && body["tool_choice"] == "none" {
+            tools.clear();
+        } else if !anthropic && let Some(f) = forced_function(&body["tool_choice"], &tools)? {
+            ensure!(
+                format == ResponseFormat::Text,
+                "Cannot combine response_format with forced tools"
+            );
+            let name = f["name"].as_str().context("Missing function name")?;
+            format = function_format(name, f)?;
+            // The grammar restricts syntax. Keep field descriptions in the prompt
+            // without opening a native tool channel or adding a second system turn.
+            let instruction = format!("Return only the JSON arguments for this function: {f}");
+            if let Some(first) = messages.first_mut()
+                && first["role"] == "system"
+                && let Value::String(content) = &mut first["content"]
+            {
+                content.push_str("\n\n");
+                content.push_str(&instruction);
+            } else {
+                messages.insert(
+                    0,
+                    json!({"role":"system","content":instruction,"tool_calls":[]}),
+                );
+            }
+            forced_tool = Some(name.to_owned());
+            tools.clear();
+        }
         let structured = format != ResponseFormat::Text;
         if structured {
-            ensure!(
-                body["stream"] != true,
-                "Structured response_format requires stream=false"
-            );
             ensure!(
                 tools.is_empty() && stop.is_empty(),
                 "Structured response_format cannot be combined with tools or stop"
@@ -208,6 +290,7 @@ impl Request {
         let thinking = thinking && !structured;
         Ok(Self {
             format,
+            forced_tool,
             messages,
             tools,
             model,
@@ -383,8 +466,10 @@ impl<'a> Output<'a> {
         }
     }
     pub fn push(&mut self, delta: Delta) {
-        let (openai, block, partial) = match delta {
-            Delta::Text(t) => {
+        let (openai, block, partial) = match (delta, self.req.forced_tool.as_deref()) {
+            // Both structured decoders emit exactly one validated JSON delta.
+            (Delta::Text(args), Some(name)) => self.tool_delta(name, args),
+            (Delta::Text(t), None) => {
                 self.text.push_str(&t);
                 (
                     json!({"content":t}),
@@ -392,7 +477,7 @@ impl<'a> Output<'a> {
                     json!({"type":"text_delta","text":t}),
                 )
             }
-            Delta::Thinking(t) => {
+            (Delta::Thinking(t), _) => {
                 self.thinking.push_str(&t);
                 (
                     json!({"reasoning_content":t}),
@@ -400,18 +485,7 @@ impl<'a> Output<'a> {
                     json!({"type":"thinking_delta","thinking":t}),
                 )
             }
-            Delta::Tool(name, args) => {
-                let i = self.calls.len();
-                let id = format!("call_{}_{i}", self.id);
-                let mut call = json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
-                self.calls.push(call.clone());
-                call["index"] = json!(i);
-                (
-                    json!({"tool_calls":[call]}),
-                    json!({"type":"tool_use","id":id,"name":name,"input":{}}),
-                    json!({"type":"input_json_delta","partial_json":args.to_string()}),
-                )
-            }
+            (Delta::Tool(name, args), _) => self.tool_delta(&name, args.to_string()),
         };
         if !self.anthropic {
             if self.req.stream {
@@ -449,6 +523,19 @@ impl<'a> Output<'a> {
                 }
             }
         }
+    }
+    fn tool_delta(&mut self, name: &str, arguments: String) -> (Value, Value, Value) {
+        let i = self.calls.len();
+        let id = format!("call_{}_{i}", self.id);
+        let mut call =
+            json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}});
+        self.calls.push(call.clone());
+        call["index"] = json!(i);
+        (
+            json!({"tool_calls":[call]}),
+            json!({"type":"tool_use","id":id,"name":name,"input":{}}),
+            json!({"type":"input_json_delta","partial_json":arguments}),
+        )
     }
     fn close_block(&self) {
         if !self.blocks.is_empty() {
@@ -526,6 +613,74 @@ mod tests {
     }
 
     #[test]
+    fn required_function_uses_its_schema_and_returns_a_tool_call() -> Result<()> {
+        let schema = json!({"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}},"required":["tags"]});
+        let mut body = request(Value::Null);
+        body["enable_thinking"] = json!(true);
+        body["tools"] =
+            json!([{"type":"function","function":{"name":"submit","parameters":schema}}]);
+        body["tool_choice"] = json!("required");
+        let req = Request::parse(body.clone(), false, 0)?;
+        assert!(
+            matches!(&req.format, ResponseFormat::JsonSchema { schema: s, .. } if s == &schema)
+        );
+        assert!(!req.thinking && req.tools.is_empty());
+        let live = AtomicU64::new(0);
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let mut output = Output::new(&req, false, tx, ShutdownSignal::new(), &live);
+        let args = r#"{"tags":["都市"]}"#;
+        output.push(Delta::Text(args.into()));
+        let value = output.finish(Stats::default());
+        let choice = &value["choices"][0];
+        assert_eq!(choice["finish_reason"], "tool_calls");
+        assert_eq!(choice["message"]["content"], "");
+        let function = &choice["message"]["tool_calls"][0]["function"];
+        assert_eq!(function["name"], "submit");
+        assert_eq!(function["arguments"], args);
+
+        body["stream"] = json!(true);
+        assert_eq!(Request::parse(body.clone(), false, 0)?.format, req.format);
+        body["tools"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"function","function":{"name":"other"}}));
+        assert!(Request::parse(body.clone(), false, 0).is_err());
+        body["tool_choice"] = json!({"type":"function","function":{"name":"submit"}});
+        assert_eq!(Request::parse(body.clone(), false, 0)?.format, req.format);
+        body["tool_choice"]["function"]["name"] = json!("unknown");
+        assert!(Request::parse(body.clone(), false, 0).is_err());
+        body["tool_choice"] = json!("auto");
+        let auto = Request::parse(body.clone(), false, 0)?;
+        assert_eq!(auto.format, ResponseFormat::Text);
+        assert_eq!(auto.tools.len(), 2);
+        body["tool_choice"] = json!("none");
+        assert!(Request::parse(body, false, 0)?.tools.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn forced_function_rejects_invalid_or_conflicting_constraints() {
+        let body = json!({
+            "messages":[{"role":"user","content":"test"}],
+            "tools":[{"type":"function","function":{"name":"submit","parameters":{"type":"object"}}}],
+            "tool_choice":"required"
+        });
+        for (field, value) in [
+            ("tools", json!([])),
+            (
+                "tools",
+                json!([{"type":"function","function":{"name":"x","parameters":{"type":"string"}}}]),
+            ),
+            ("response_format", json!({"type":"json_object"})),
+            ("stop", json!("}")),
+        ] {
+            let mut invalid = body.clone();
+            invalid[field] = value;
+            assert!(Request::parse(invalid, false, 0).is_err(), "{field}");
+        }
+    }
+
+    #[test]
     fn admission_and_thinking_policy() -> Result<()> {
         let mut body = request(json!({"type":"text"}));
         body["stream"] = json!(true);
@@ -537,7 +692,8 @@ mod tests {
             ResponseFormat::Text
         );
         body["response_format"] = json!({"type":"json_object"});
-        assert!(Request::parse(body.clone(), false, 0).is_err());
+        let req = Request::parse(body.clone(), false, 0)?;
+        assert!(req.stream && !req.thinking);
         body["stream"] = json!(false);
         assert!(!Request::parse(body.clone(), false, 0)?.thinking);
         assert!(Request::parse(body.clone(), true, 0).is_err());

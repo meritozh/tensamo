@@ -60,7 +60,11 @@ On `/v1/chat/completions`, omit `response_format`, set it to `null`, or use `{"t
 }
 ```
 
-Structured requests require non-streaming chat with no tools or stop strings. They disable thinking, including on reasoner aliases. In [Tensa 0.15.0](https://github.com/tyrchen/tensa/pull/220), Gemma 4 and Qwen4 use llguidance to enforce the grammar from the first token with speculative decoding disabled. The server returns the exact validated JSON text in `message.content`, even when `strict` is false or omitted. Schema validation resolves `$ref` offline with HTTP and file retrieval disabled.
+Gemma 4 and Qwen4 use [Tensa 0.15.0](https://github.com/tyrchen/tensa/pull/220) and llguidance to enforce the grammar from the first token, with thinking and speculative decoding disabled. The server returns the validated JSON in `message.content` even when `strict` is false or omitted. Schema validation resolves `$ref` offline with HTTP and file retrieval disabled.
+
+For function arguments, use `tool_choice: "required"` with one function or select a declared function by name with `{"type":"function","function":{"name":"submit"}}`. Tensamo constrains the arguments to the function's `parameters` schema and returns one `tool_calls` entry. With multiple functions, an explicit name is required to force a call. Automatic tool selection continues to use the model's native tool format.
+
+Both modes support `stream: true`, including gateways that request SSE upstream. Tensamo waits for validation before sending headers and emits the complete JSON or tool call in one delta. Stop strings are unsupported for constrained output. Do not combine a structured `response_format` with active tools.
 
 Malformed or oversized formats, invalid or unsupported schemas, and unsupported request combinations return HTTP 400. Truncated or invalid output returns HTTP 500 with `invalid_model_output`. Cancelled requests return HTTP 503.
 

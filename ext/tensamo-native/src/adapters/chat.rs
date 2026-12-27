@@ -141,6 +141,7 @@ impl Backend {
             Err(e) => return error(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable", e),
         };
         let stream = req.stream;
+        let structured = req.format != tensa::guidance::ResponseFormat::Text;
         let (tx, rx) = mpsc::channel(32);
         let metrics = self.metrics.clone();
         let shutdown = self.shutdown.clone();
@@ -179,14 +180,20 @@ impl Backend {
                 }
             }
         });
-        if stream {
-            return Sse::new(futures_util::stream::unfold(rx, |mut rx| async move {
+        let sse = move || {
+            Sse::new(futures_util::stream::unfold(rx, |mut rx| async move {
                 rx.recv().await.map(|event| (event, rx))
             }))
             .keep_alive(SseKeepAlive::new().interval(Duration::from_secs(15)))
-            .into_response();
+            .into_response()
+        };
+        // A structured stream has at most role, validated payload, usage and
+        // [DONE]. Hold headers until success so failures retain their HTTP status.
+        if stream && !structured {
+            return sse();
         }
         match task.await {
+            Ok(Ok(_)) if stream => sse(),
             Ok(Ok(value)) => Json(value).into_response(),
             Ok(Err((e, true))) => error(StatusCode::SERVICE_UNAVAILABLE, "cancelled", e),
             Ok(Err((e, false))) => {

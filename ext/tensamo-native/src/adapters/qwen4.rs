@@ -232,6 +232,7 @@ impl Qwen {
             .decode(&report.generated_ids, false)
             .map_err(|e| GuidanceError::Tokenizer(e.to_string()))?;
         grammar.validate(&text)?;
+        out.start(report.prompt_tokens);
         out.push(Delta::Text(text));
         Ok(Stats {
             prompt: report.prompt_tokens,
