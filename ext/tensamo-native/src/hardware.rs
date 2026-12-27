@@ -146,20 +146,19 @@ fn read_gpu_info(chip_name: &str) -> (u32, String) {
     if let Ok(out) = Command::new("/usr/sbin/system_profiler")
         .arg("SPDisplaysDataType")
         .output()
+        && out.status.success()
     {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix("Total Number of Cores:") {
-                    if let Ok(n) = rest.trim().parse::<u32>() {
-                        cores = n;
-                    }
-                } else if let Some(rest) = trimmed.strip_prefix("Metal Support:") {
-                    let v = rest.trim();
-                    if !v.is_empty() {
-                        metal = v.to_owned();
-                    }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Total Number of Cores:") {
+                if let Ok(n) = rest.trim().parse::<u32>() {
+                    cores = n;
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("Metal Support:") {
+                let v = rest.trim();
+                if !v.is_empty() {
+                    metal = v.to_owned();
                 }
             }
         }
@@ -223,9 +222,7 @@ fn estimate_bandwidth_gbps(chip: &str, gpu_cores: u32, total_mem_bytes: u64) -> 
         800.0
     } else if chip.contains("Max") {
         400.0
-    } else if chip.contains("Pro") {
-        200.0
-    } else if ram_gb >= 32 {
+    } else if chip.contains("Pro") || ram_gb >= 32 {
         200.0
     } else {
         100.0

@@ -236,7 +236,7 @@ pub fn check_availability() -> EngineAvailability {
     EngineAvailability {
         tensa_ready: !names.is_empty(),
         tensa_path: "embedded".into(),
-        tensa_version: "0.14.0 (embedded)".into(),
+        tensa_version: "0.15.0 (embedded)".into(),
         tensa_note: format!(
             "Compiled Tensa adapters: {}",
             if names.is_empty() {

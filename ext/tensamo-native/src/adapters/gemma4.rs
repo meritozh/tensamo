@@ -109,11 +109,12 @@ impl Generate for Gemma4ChatModel<tensa::DefaultBackend> {
             top_p: req.top_p,
             top_k: req.top_k as usize,
             stop_sequences: req.stop.clone(),
-        };
+        }
+        .with_response_format(req.format.clone());
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let watcher = out.watch_cancel(cancel.clone());
         let live = out.live_atomic();
-        let result = self.generate_stream(
+        let result = self.generate_formatted(
             prompt.with_controls(cancel.clone(), req.seed),
             &options,
             |delta| {
@@ -131,7 +132,15 @@ impl Generate for Gemma4ChatModel<tensa::DefaultBackend> {
             |p| Output::store_live(live, p.live_decode_tps),
         );
         watcher.abort();
-        let result = result?;
+        let structured = req.format != tensa::guidance::ResponseFormat::Text;
+        let result = result.map_err(|e| match e {
+            tensa_gemma4::Error::Guidance(g) => anyhow::Error::from(g),
+            tensa_gemma4::Error::Length { .. } => tensa::guidance::GuidanceError::Incomplete.into(),
+            tensa_gemma4::Error::Tokenizer(msg) if structured => {
+                tensa::guidance::GuidanceError::Tokenizer(msg).into()
+            }
+            e => e.into(),
+        })?;
         Ok(Stats {
             prompt: result.prompt_tokens,
             cached: result.cached_prefix_tokens,

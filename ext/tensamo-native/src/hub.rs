@@ -799,7 +799,7 @@ fn populate_snapshot_view(
     Ok(())
 }
 
-/// Tensa 0.14 requires all safetensors files to resolve inside the checkpoint directory.
+/// Tensa 0.15 requires all safetensors files to resolve inside the checkpoint directory.
 /// Give it a private, same-volume view of a standard HF snapshot without changing
 /// the cache. Never follow a shard link into a different repository or directory.
 pub fn indexed_snapshot_view(dir: &Path, data_dir: &Path) -> Result<Option<tempfile::TempDir>> {

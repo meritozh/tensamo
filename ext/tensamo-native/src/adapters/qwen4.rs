@@ -4,9 +4,18 @@ use super::{
     *,
 };
 use anyhow::{Context, ensure};
-use std::{ops::ControlFlow, time::Instant};
+use std::{
+    ops::ControlFlow,
+    path::PathBuf,
+    sync::{OnceLock, atomic::AtomicBool},
+    time::Instant,
+};
+use tensa::guidance::{
+    GrammarDriver, GuidanceError, GuidanceFactory as _, HfTokenizer, LlgFactory, Mask, MaskAction,
+    ResponseFormat, TokenConstraint,
+};
 use tensa_qwen4::{
-    core::{ReasoningEffort, RuntimeProfile, VisionLoadPolicy},
+    core::{FinishReason, ReasoningEffort, RuntimeProfile, SamplingParams, VisionLoadPolicy},
     engine::{ModelLoadOptions, Qwen4Model, SamplingConfig},
     tokenizer::{
         IncrementalDecoder, ParseStep, Qwen4Tokenizer, StreamDelta, StreamEventParser,
@@ -43,6 +52,8 @@ pub const FAMILY: Family = Family {
                 model,
                 tokenizer,
                 depth,
+                tokenizer_path: tokenizer_path.to_owned(),
+                guidance: OnceLock::new(),
             }),
             bytes: if bytes == 0 { a.bytes } else { bytes },
             capability: ModelCapability::Chat,
@@ -90,6 +101,148 @@ struct Qwen {
     model: Qwen4Model<tensa::DefaultBackend>,
     tokenizer: Qwen4Tokenizer,
     depth: usize,
+    tokenizer_path: PathBuf,
+    guidance: OnceLock<Result<LlgFactory, GuidanceError>>,
+}
+
+fn load_guidance(path: &std::path::Path, eos: &[u32]) -> Result<LlgFactory, GuidanceError> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| GuidanceError::Tokenizer(format!("Failed to read tokenizer: {e}")))?;
+    let tokenizer = HfTokenizer::new(&bytes, eos, None)?;
+    LlgFactory::new(&tokenizer)
+}
+
+struct ConstraintDriver {
+    constraint: Box<dyn TokenConstraint>,
+    error: Option<GuidanceError>,
+}
+
+impl GrammarDriver for ConstraintDriver {
+    fn next_mask(&mut self) -> Result<MaskAction, String> {
+        match self.constraint.next_mask() {
+            Ok(Mask::Allow(words)) => Ok(MaskAction::Bitmask(words.to_vec())),
+            Ok(Mask::Free) => Ok(MaskAction::Unconstrained),
+            Ok(Mask::Stop) => Ok(MaskAction::Stop),
+            Err(e) => {
+                let msg = e.to_string();
+                self.error = Some(e);
+                Err(msg)
+            }
+        }
+    }
+
+    fn commit_token(&mut self, token: u32) -> Result<(), String> {
+        self.constraint.commit(token).map_err(|e| {
+            let msg = e.to_string();
+            self.error = Some(e);
+            msg
+        })
+    }
+}
+
+impl Qwen {
+    fn structured(&self, req: &Request, out: &mut Output, prompt: &[u32]) -> anyhow::Result<Stats> {
+        let eos = self.model.config().all_eos_token_ids();
+        let factory = self
+            .guidance
+            .get_or_init(|| load_guidance(&self.tokenizer_path, &eos))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let grammar = factory.compile(&req.format)?;
+        let mut driver = ConstraintDriver {
+            constraint: grammar.start()?,
+            error: None,
+        };
+        let mut params = SamplingParams::default();
+        params.temperature = req.temperature;
+        params.top_p = req.top_p;
+        params.top_k = req.top_k as usize;
+        params.max_tokens = req.max;
+        params.seed = req.seed;
+        let mut cache = self.model.new_cache((prompt.len() + req.max).try_into()?)?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let watcher = out.watch_cancel(cancel.clone());
+        let mut first = None;
+        let mut count = 0usize;
+        // The server session masks the final prefill chunk and commits the first
+        // token. Its fallible driver distinguishes stop from unconstrained decode.
+        let result = self.model.generate_server_stream(
+            prompt,
+            0,
+            &mut cache,
+            &params,
+            &eos,
+            false,
+            0,
+            &cancel,
+            &[],
+            |_, _| {},
+            Some(&mut driver),
+            |_| {
+                if out.cancelled() {
+                    return false;
+                }
+                let start = first.get_or_insert_with(Instant::now);
+                if count > 0 {
+                    let elapsed = start.elapsed().as_secs_f64();
+                    if elapsed > 0.0 {
+                        out.set_live(count as f64 / elapsed);
+                    }
+                }
+                count += 1;
+                true
+            },
+        );
+        watcher.abort();
+        let report = match result {
+            Ok(report) => report,
+            Err(e) => {
+                if let Some(ge) = driver.error.take() {
+                    return Err(ge.into());
+                }
+                return Err(e.into());
+            }
+        };
+        ensure!(!out.cancelled(), "Request cancelled");
+        let length = if matches!(report.finish_reason, FinishReason::Length) {
+            if !driver.constraint.accepting()? {
+                return Err(GuidanceError::Incomplete.into());
+            }
+            match driver.constraint.next_mask()? {
+                Mask::Stop => false,
+                Mask::Free => true,
+                Mask::Allow(words) => words.iter().enumerate().any(|(wi, &w)| {
+                    let mut bits = w;
+                    while bits != 0 {
+                        let tok = (wi as u32) * 32 + bits.trailing_zeros();
+                        if !eos.contains(&tok) {
+                            return true;
+                        }
+                        bits &= bits - 1;
+                    }
+                    false
+                }),
+            }
+        } else {
+            false
+        };
+        // JSON string literals may themselves contain tool or reasoning delimiters.
+        let text = self
+            .tokenizer
+            .decode(&report.generated_ids, false)
+            .map_err(|e| GuidanceError::Tokenizer(e.to_string()))?;
+        grammar.validate(&text)?;
+        out.push(Delta::Text(text));
+        Ok(Stats {
+            prompt: report.prompt_tokens,
+            cached: report.cached_prefix_tokens,
+            generated: report.generated_tokens,
+            ttft: report.ttft_secs,
+            decode: report.decode_secs,
+            mtp: None,
+            length,
+        })
+    }
 }
 
 fn emit(out: &mut Output, step: ParseStep) {
@@ -126,6 +279,9 @@ impl Generate for Qwen {
             .encode_chat(&messages, &tools, effort, true)?;
         let length = prompt.len() + req.max;
         ensure!(length <= req.context, "Context limit exceeded");
+        if req.format != ResponseFormat::Text {
+            return self.structured(req, out, &prompt);
+        }
         let mut cache = self.model.new_cache(length.try_into()?)?;
         let mut decoder = IncrementalDecoder::new(self.tokenizer.clone());
         let mut parser = StreamEventParser::new(req.thinking, req.stop.clone())
@@ -220,5 +376,69 @@ mod tests {
         assert_eq!(settings(&cfg).unwrap().0.dense_bits.target_bits(), None);
         cfg.tensa_profile = "unsupported".into();
         assert!(settings(&cfg).is_err());
+    }
+
+    #[test]
+    fn grammar_masks_first_token_multi_eos_and_preserves_errors() -> anyhow::Result<()> {
+        use serde_json::json;
+        let file = tempfile::NamedTempFile::new()?;
+        let mut vocab = serde_json::Map::new();
+        for id in 0u32..256 {
+            vocab.insert(format!("<0x{id:02X}>"), json!(id));
+        }
+        vocab.insert("<eos>".into(), json!(256));
+        vocab.insert("<im_end>".into(), json!(257));
+        serde_json::to_writer(
+            file.as_file(),
+            &json!({
+                "decoder":{"type":"ByteFallback"},
+                "model":{"type":"BPE","byte_fallback":true,"vocab":vocab,"merges":[]},
+                "added_tokens":[
+                    {"id":256,"content":"<eos>","single_word":false,"lstrip":false,"rstrip":false,"normalized":false,"special":true},
+                    {"id":257,"content":"<im_end>","single_word":false,"lstrip":false,"rstrip":false,"normalized":false,"special":true}
+                ]
+            }),
+        )?;
+        let factory = load_guidance(file.path(), &[256, 257])?;
+        let fmt = ResponseFormat::JsonSchema {
+            description: None,
+            strict: true,
+            name: "test".into(),
+            schema: json!({"type":"object","additionalProperties":false}),
+        };
+        let grammar = factory.compile(&fmt)?;
+        grammar.validate("{}")?;
+        assert!(grammar.validate("{").is_err());
+        let mut driver = ConstraintDriver {
+            constraint: grammar.start()?,
+            error: None,
+        };
+        for (allowed, denied) in [(b'{', b'`'), (b'}', b'{')] {
+            let MaskAction::Bitmask(words) = driver.next_mask().unwrap() else {
+                panic!()
+            };
+            let accepts = |id: u32| words[id as usize / 32] & (1 << (id % 32)) != 0;
+            assert!(accepts(allowed.into()) && !accepts(denied.into()));
+            assert!(!accepts(256) && !accepts(257));
+            driver.commit_token(allowed.into()).unwrap();
+        }
+        match driver.next_mask().unwrap() {
+            MaskAction::Stop => (),
+            MaskAction::Bitmask(words) => {
+                assert_ne!(words[8] & 1, 0);
+                assert_ne!(words[8] & 2, 0);
+            }
+            MaskAction::Unconstrained => panic!(),
+        }
+        let mut bad_driver = ConstraintDriver {
+            constraint: grammar.start()?,
+            error: None,
+        };
+        assert!(bad_driver.commit_token(b'`'.into()).is_err());
+        assert!(matches!(
+            bad_driver.error.take(),
+            Some(GuidanceError::IllegalCommit(96))
+        ));
+        Ok(())
     }
 }

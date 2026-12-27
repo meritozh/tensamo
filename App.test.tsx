@@ -37,7 +37,7 @@ test("only compiled model families are offered for inference", () => {
     expect(createCustomModelDescriptor(model.id).supportedEngines).toEqual([]);
   }
   expect(Engines.availability().tensaPath).toBe("embedded");
-  expect(Engines.availability().tensaVersion).toBe("0.14.0 (embedded)");
+  expect(Engines.availability().tensaVersion).toBe("0.15.0 (embedded)");
 });
 
 function findNodeByTestId(

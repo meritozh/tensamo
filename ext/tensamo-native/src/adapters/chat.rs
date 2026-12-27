@@ -5,10 +5,7 @@ use async_trait::async_trait;
 use axum::{
     Json,
     http::{HeaderMap, StatusCode},
-    response::{
-        IntoResponse, Response, Sse,
-        sse::KeepAlive as SseKeepAlive,
-    },
+    response::{IntoResponse, Response, Sse, sse::KeepAlive as SseKeepAlive},
 };
 use serde_json::{Value, json};
 use std::{
@@ -104,6 +101,16 @@ fn error(status: StatusCode, err_type: &str, e: impl ToString) -> Response {
         .into_response()
 }
 
+fn failure_status(e: &anyhow::Error) -> (StatusCode, &'static str) {
+    use tensa::guidance::GuidanceError as G;
+    match e.downcast_ref::<G>() {
+        None | Some(G::InvalidSchema(_) | G::Unsupported(_) | G::Limit(_)) => {
+            (StatusCode::BAD_REQUEST, "invalid_request_error")
+        }
+        Some(_) => (StatusCode::INTERNAL_SERVER_ERROR, "invalid_model_output"),
+    }
+}
+
 impl Backend {
     async fn respond(&self, body: Value, anthropic: bool) -> Response {
         let req = match Request::parse(body, anthropic, self.max_context) {
@@ -182,7 +189,10 @@ impl Backend {
         match task.await {
             Ok(Ok(value)) => Json(value).into_response(),
             Ok(Err((e, true))) => error(StatusCode::SERVICE_UNAVAILABLE, "cancelled", e),
-            Ok(Err((e, false))) => error(StatusCode::BAD_REQUEST, "invalid_request_error", e),
+            Ok(Err((e, false))) => {
+                let (status, kind) = failure_status(&e);
+                error(status, kind, e)
+            }
             Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, "api_error", e),
         }
     }
@@ -239,5 +249,37 @@ impl ChatBackend for Backend {
             ));
         }
         Some(samples)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guidance_failure_status() {
+        use tensa::guidance::GuidanceError as G;
+        let bad = (StatusCode::BAD_REQUEST, "invalid_request_error");
+        assert_eq!(failure_status(&anyhow::anyhow!("bad request")), bad);
+        for e in [
+            G::InvalidSchema("schema".into()),
+            G::Unsupported("grammar".into()),
+            G::Limit("size".into()),
+        ] {
+            assert_eq!(failure_status(&e.into()), bad);
+        }
+        for e in [
+            G::Incomplete,
+            G::Validation("json".into()),
+            G::EmptyMask,
+            G::IllegalCommit(1),
+            G::Execution("matcher".into()),
+            G::Tokenizer("tokenizer".into()),
+        ] {
+            assert_eq!(
+                failure_status(&e.into()),
+                (StatusCode::INTERNAL_SERVER_ERROR, "invalid_model_output")
+            );
+        }
     }
 }

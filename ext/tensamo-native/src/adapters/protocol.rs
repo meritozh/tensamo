@@ -7,10 +7,12 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use tensa::guidance::ResponseFormat;
 use tensa_server::ShutdownSignal;
 use tokio::sync::mpsc::Sender;
 
 pub struct Request {
+    pub format: ResponseFormat,
     pub messages: Vec<Value>,
     pub tools: Vec<Value>,
     pub model: String,
@@ -82,7 +84,9 @@ impl Request {
                                     }));
                                 }
                                 Some("url") => {
-                                    anyhow::bail!("Remote image URLs are not supported; pass base64 image data")
+                                    anyhow::bail!(
+                                        "Remote image URLs are not supported; pass base64 image data"
+                                    )
                                 }
                                 _ => anyhow::bail!("Unsupported Anthropic image source"),
                             }
@@ -117,7 +121,7 @@ impl Request {
             messages.push(msg);
         }
         ensure!(!messages.is_empty(), "Missing message content");
-        let tools = body["tools"]
+        let tools: Vec<Value> = body["tools"]
             .as_array()
             .into_iter()
             .flatten()
@@ -169,7 +173,41 @@ impl Request {
             (0.0..=2.).contains(&temperature) && top_p > 0. && top_p <= 1.,
             "Invalid sampling parameters"
         );
+        let format = match body.get("response_format").filter(|v| !v.is_null()) {
+            Some(v) => {
+                ensure!(!anthropic, "response_format requires /v1/chat/completions");
+                let f: ResponseFormat = serde_json::from_value(v.clone())
+                    .map_err(|e| anyhow::anyhow!("Invalid response_format: {e}"))?;
+                f.validate_bounds()
+                    .map_err(|e| anyhow::anyhow!("Invalid response_format: {e}"))?;
+                if let ResponseFormat::JsonSchema { name, schema, .. } = &f {
+                    ensure!(
+                        !name.trim().is_empty(),
+                        "Invalid response_format: schema name must not be empty"
+                    );
+                    ensure!(
+                        schema.is_object() || schema.is_boolean(),
+                        "Invalid response_format: schema must be an object or boolean"
+                    );
+                }
+                f
+            }
+            None => ResponseFormat::Text,
+        };
+        let structured = format != ResponseFormat::Text;
+        if structured {
+            ensure!(
+                body["stream"] != true,
+                "Structured response_format requires stream=false"
+            );
+            ensure!(
+                tools.is_empty() && stop.is_empty(),
+                "Structured response_format cannot be combined with tools or stop"
+            );
+        }
+        let thinking = thinking && !structured;
         Ok(Self {
+            format,
             messages,
             tools,
             model,
@@ -285,7 +323,10 @@ impl<'a> Output<'a> {
         Self::store_live(self.live, tps);
     }
     #[allow(dead_code)]
-    pub fn watch_cancel(&self, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> tokio::task::JoinHandle<()> {
+    pub fn watch_cancel(
+        &self,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> tokio::task::JoinHandle<()> {
         let shutdown = self.shutdown.clone();
         let tx = self.tx.clone();
         let stream = self.req.stream;
@@ -480,6 +521,85 @@ impl<'a> Output<'a> {
 mod tests {
     use super::*;
 
+    fn request(format: Value) -> Value {
+        json!({"messages":[{"role":"user","content":"test"}],"response_format":format})
+    }
+
+    #[test]
+    fn admission_and_thinking_policy() -> Result<()> {
+        let mut body = request(json!({"type":"text"}));
+        body["stream"] = json!(true);
+        body["model"] = json!("tensamo/qwen4-reasoner");
+        assert!(Request::parse(body.clone(), false, 0)?.thinking);
+        body.as_object_mut().unwrap().remove("response_format");
+        assert_eq!(
+            Request::parse(body.clone(), false, 0)?.format,
+            ResponseFormat::Text
+        );
+        body["response_format"] = json!({"type":"json_object"});
+        assert!(Request::parse(body.clone(), false, 0).is_err());
+        body["stream"] = json!(false);
+        assert!(!Request::parse(body.clone(), false, 0)?.thinking);
+        assert!(Request::parse(body.clone(), true, 0).is_err());
+        body["stop"] = json!("}");
+        assert!(Request::parse(body.clone(), false, 0).is_err());
+        body["stop"] = Value::Null;
+        body["tools"] = json!([{"type":"function"}]);
+        assert!(Request::parse(body, false, 0).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_formats_are_request_errors() {
+        for bad in [
+            json!(1),
+            json!({}),
+            json!({"type":"regex"}),
+            json!({"type":"json_schema"}),
+            json!({"type":"json_schema","json_schema":{"schema":{}}}),
+            json!({"type":"json_schema","json_schema":{"name":"","schema":{}}}),
+            json!({"type":"json_schema","json_schema":{"name":"   ","schema":{}}}),
+            json!({"type":"json_schema","json_schema":{"name":"x","schema":[]}}),
+            json!({"type":"json_schema","json_schema":{"name":"x","schema":123}}),
+            json!({"type":"json_schema","json_schema":{"name":"x".repeat(129),"schema":{}}}),
+            json!({"type":"json_schema","json_schema":{"name":"bad\nname","schema":{}}}),
+            json!({"type":"json_schema","json_schema":{"name":"x","schema":{},"strict":"yes"}}),
+        ] {
+            let err = Request::parse(request(bad.clone()), false, 0)
+                .err()
+                .expect("invalid format");
+            assert!(err.to_string().contains("response_format"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn nullable_response_format_fields() -> Result<()> {
+        for format in [Value::Null, json!({"type":"text"})] {
+            assert_eq!(
+                Request::parse(request(format), false, 0)?.format,
+                ResponseFormat::Text
+            );
+        }
+        let format = json!({"type":"json_schema","json_schema":{"name":"sum","schema":{},"description":null,"strict":null}});
+        assert!(matches!(
+            Request::parse(request(format), false, 0)?.format,
+            ResponseFormat::JsonSchema {
+                description: None,
+                strict: false,
+                ..
+            }
+        ));
+        let bool_schema = json!({"type":"json_schema","json_schema":{"name":"any","schema":true}});
+        assert!(matches!(
+            Request::parse(request(bool_schema), false, 0)?.format,
+            ResponseFormat::JsonSchema {
+                schema: Value::Bool(true),
+                ..
+            }
+        ));
+        Ok(())
+    }
+
     #[test]
     fn tool_history_and_results_survive_both_wire_formats() -> Result<()> {
         let req = Request::parse(
@@ -538,7 +658,10 @@ mod tests {
             req.messages[0]["content"][0]["image_url"]["url"],
             "data:image/png;base64,AAAA"
         );
-        assert_eq!(req.messages[1]["tool_calls"][0]["function"]["arguments"], json!({}));
+        assert_eq!(
+            req.messages[1]["tool_calls"][0]["function"]["arguments"],
+            json!({})
+        );
 
         assert!(
             Request::parse(

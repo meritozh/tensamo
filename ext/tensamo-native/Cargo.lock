@@ -348,6 +348,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "bytecount"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -862,6 +868,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "email_address"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ab6bbd053d3cdc62ba3de82aae11530a97bbd5b3a572fbdbcd0f0e545e3ff21"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "encode_unicode"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1042,6 +1057,17 @@ name = "fancy-regex"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72cf461f865c862bb7dc573f643dd6a2b6842f7c30b07882b56bd148cc2761b8"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "fancy-regex"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
 dependencies = [
  "bit-set",
  "regex-automata",
@@ -2019,6 +2045,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonschema"
+version = "0.67.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "061b5844292e0a0d04dd380535a212efb4bf30a8fc1bb08bbef2a91f2dd880fd"
+dependencies = [
+ "ahash",
+ "bytecount",
+ "data-encoding",
+ "email_address",
+ "fancy-regex 0.21.0",
+ "itoa",
+ "jsonschema-graph",
+ "jsonschema-regex",
+ "jsonschema-value",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "percent-encoding",
+ "referencing 0.67.0",
+ "regex",
+ "serde",
+ "serde_json",
+ "strum",
+ "unicode-general-category",
+ "uuid-simd",
+]
+
+[[package]]
+name = "jsonschema-graph"
+version = "0.67.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "562c65aecec1eaa9953d8e7bda8d1c45a62f99a25604bd40d7fb25013c9f185d"
+dependencies = [
+ "ahash",
+ "jsonschema-value",
+ "referencing 0.67.0",
+ "serde_json",
+]
+
+[[package]]
+name = "jsonschema-regex"
+version = "0.67.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b5be83ca0dc377cc2faa38cfe82265c72a27fb84f520c86f0c3840624320b45"
+dependencies = [
+ "regex-syntax",
+]
+
+[[package]]
+name = "jsonschema-value"
+version = "0.67.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19679c4dfd7c10a27432b8159b09c5ab068b16e3f4d345553923cf52b5faaec2"
+dependencies = [
+ "ahash",
+ "bytecount",
+ "memchr",
+ "num-traits",
+ "serde_json",
+ "zmij",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2079,7 +2168,7 @@ dependencies = [
  "derivre",
  "indexmap",
  "rayon",
- "referencing",
+ "referencing 0.65.0",
  "regex-syntax",
  "serde",
  "serde_json",
@@ -2451,6 +2540,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-bigint"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
 name = "num-complex"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2584,6 +2683,12 @@ checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab"
 dependencies = [
  "num-traits",
 ]
+
+[[package]]
+name = "outref"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "parking_lot"
@@ -3014,6 +3119,22 @@ dependencies = [
  "ahash",
  "fluent-uri",
  "getrandom 0.3.4",
+ "hashbrown 0.17.2",
+ "itoa",
+ "micromap",
+ "parking_lot",
+ "percent-encoding",
+ "serde_json",
+]
+
+[[package]]
+name = "referencing"
+version = "0.67.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "99d1575e5d3d1e095cf0ef4921d921074813f9599aa22ce3b2b9ed70a07d7c2d"
+dependencies = [
+ "ahash",
+ "fluent-uri",
  "hashbrown 0.17.2",
  "itoa",
  "micromap",
@@ -4012,15 +4133,16 @@ dependencies = [
 
 [[package]]
 name = "tensa"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1399dbc59b569c83db1f78c6d4f095558a12b3273c49730bac267f0d10ed063"
+checksum = "456e43fae89e5f4100afef723c1875cbebb108dad095066dda38c1676da7ca77"
 dependencies = [
  "tensa-autograd",
  "tensa-core",
  "tensa-cpu",
  "tensa-data",
  "tensa-graph",
+ "tensa-guidance",
  "tensa-import",
  "tensa-metal",
  "tensa-nn",
@@ -4032,9 +4154,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-autograd"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95268f389be2a223b65efae8f59c75291409fffa63b843aa627141efa11cdf44"
+checksum = "65398516d94a10f880666cdff4fc702de750d602027199482953bd4bdbad277d"
 dependencies = [
  "tensa-core",
  "tensa-ops",
@@ -4044,22 +4166,20 @@ dependencies = [
 
 [[package]]
 name = "tensa-cohere-asr"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baae6ad1490f02097b3bae05cdbf97e62614d9e5c2869753aa1334011a83e41b"
+checksum = "834ae9c8a50ebbeaa157b38143092b428f0eeb0f2a11a598a62d27eeeaca2a72"
 dependencies = [
  "blake3",
- "futures-util",
  "half",
- "indicatif",
  "rand 0.9.5",
- "reqwest",
  "rustfft",
  "safetensors",
  "serde",
  "serde_json",
  "symphonia",
  "tensa-core",
+ "tensa-hub",
  "tensa-metal",
  "tensa-metal-build",
  "tensa-ops",
@@ -4071,9 +4191,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-core"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd81e743da4fdad0021b4375ffb1a623cd364a342f3203963b123d93a91a4f6f"
+checksum = "c1c81820c6743141f71da94aa77847e9074d88fa0709462f44739963393eb375"
 dependencies = [
  "half",
  "safetensors",
@@ -4085,9 +4205,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-cpu"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0932351d557b44c0c8a5f09c993752832cc7103b666053be27c99138a03c9b40"
+checksum = "4a007809706c4d249aebd58a5976bd586fd9dcffd109813b508d2dc15ff86f6d"
 dependencies = [
  "faer",
  "half",
@@ -4098,9 +4218,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-cuda"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76da88e6552d7181f0c7b96a7a6f6788848eef0e7624f01b873c780bbb305e2c"
+checksum = "daf3d98c103d8d28aeb75ce41fa3e2747a17812861b9ba0435bf5eba0b7a12ac"
 dependencies = [
  "cudarc",
  "tensa-core",
@@ -4109,9 +4229,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-data"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c2cb134901cf803657b4d4715b8b19702ee3bf8c185da4f46cfab6cb969fbbd"
+checksum = "f4e664e76e1853c37453b12fbb66775b709965204e2686627d45549095f5cece"
 dependencies = [
  "flume",
  "hound",
@@ -4123,9 +4243,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-gemma4"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c347ab8db97c9121d4b7b3a1ce764e515b939d65fb4abcd1613bd61a9d994cc7"
+checksum = "bbe92aff51758572ca037809e7c7d1917dad00023c0f6506b97d7eb30df1c7a4"
 dependencies = [
  "blake3",
  "rand 0.9.5",
@@ -4133,6 +4253,7 @@ dependencies = [
  "serde_json",
  "tensa-core",
  "tensa-gemma4-backbone",
+ "tensa-guidance",
  "tensa-metal",
  "thiserror 2.0.21",
  "tokenizers",
@@ -4141,9 +4262,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-gemma4-backbone"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8192a416ab63036280bdad54d5856b2c12ff430b88cf80b44d262a441aead3eb"
+checksum = "66ab3d9d95f3916fe92e6072d9016194db141bf9e72ff1341132389d021059f3"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4163,9 +4284,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-graph"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec8caf5b0b21ff60d2ef8d715d53f85f20b32ca267ce97d30702b152fe4a7509"
+checksum = "1dee86f29680d9eb0bb084b6883b0a6c8f8fab4c014c17653dd80825a0c007f0"
 dependencies = [
  "blake3",
  "rayon",
@@ -4178,10 +4299,44 @@ dependencies = [
 ]
 
 [[package]]
-name = "tensa-import"
-version = "0.14.0"
+name = "tensa-guidance"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16c6efe6c980c3b0ffcb1767836fcd7f16f2a6f829a1a81ebfcc3ca03f69ca08"
+checksum = "80980a2d241b29da259deabf5a50892c677574ae238a31fc4adac9bd729c80ec"
+dependencies = [
+ "blake3",
+ "jsonschema",
+ "llguidance",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toktrie_hf_tokenizers",
+]
+
+[[package]]
+name = "tensa-hub"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e447888f19bc2d185ffa4b1c2b858519d5d1686d1f125e80d34cbd2ddf9e206"
+dependencies = [
+ "futures-util",
+ "indicatif",
+ "reqwest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tensa-core",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "tensa-import"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "70e70b22e3bfd4191ed3f7dfbf50e449c37290c5eac5391b0799506aef29ec43"
 dependencies = [
  "serde",
  "serde_json",
@@ -4194,9 +4349,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-metal"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f093beb043b3c36b2cd584fd4c92e11b884eae053284d68bc80837aef1fd9e8"
+checksum = "81a028cbadc4cb055ebf7b2d6de2c4fd98518033b81832b43bf7640ed2b4d66a"
 dependencies = [
  "blake3",
  "dispatch2",
@@ -4209,15 +4364,15 @@ dependencies = [
 
 [[package]]
 name = "tensa-metal-build"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54785ba5ed28414197e23c9ed91c0add6e3f4cdb352910c62def7318e43336bc"
+checksum = "e6d6e9699a6d8b4b9abec4bbfc71e5c6bb734de2273b3c1c0ccc840e21c2a776"
 
 [[package]]
 name = "tensa-nn"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f35714982b1d10036a887982875d953b3d2f3137338872719e68dcbec2b173ad"
+checksum = "f9240df63b5b55db5479316775f00c783f2c6d3f2eadeb2786d4cada264e3054"
 dependencies = [
  "tensa-autograd",
  "tensa-core",
@@ -4227,9 +4382,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-ops"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d03e9c7e5587e5a319563bbdf5bc504f1288c4ce5f644ca616f4a022763d1bbe"
+checksum = "d3189e0b9a0f0c2ea3ef877b46decdf871160514856efbd1a2f6b8af9b9dc535"
 dependencies = [
  "half",
  "rayon",
@@ -4243,9 +4398,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-optim"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e13d4fcb8093dd909047f7153962dadad8a42f6713ce18d313fe161a3cd75d2"
+checksum = "8918df2546af6b7fb5291acf30eee0aebe19754e246fafa1c615d4622e2e3cb5"
 dependencies = [
  "rayon",
  "tensa-autograd",
@@ -4258,16 +4413,15 @@ dependencies = [
 
 [[package]]
 name = "tensa-qwen4"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0505dd2c96766231c343094b3bcafaa42d00ca18b636543cc335679ab889266b"
+checksum = "08cbdc4a3b7e2513aed79e40cb0dbb79b0a6a2643559fd7ff5ddbbbdeba28abb"
 dependencies = [
  "base64 0.22.1",
  "blake3",
  "config",
  "half",
  "image",
- "llguidance",
  "minijinja",
  "minijinja-contrib",
  "secrecy",
@@ -4275,21 +4429,20 @@ dependencies = [
  "serde_json",
  "subtle",
  "tensa-cuda",
+ "tensa-guidance",
  "tensa-metal",
  "tensa-qwen4-backend",
  "thiserror 2.0.21",
  "tokenizers",
- "toktrie",
- "toktrie_hf_tokenizers",
  "tracing",
  "uuid",
 ]
 
 [[package]]
 name = "tensa-qwen4-backend"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87c2ce822f2037c37c198f6848b7f48ad3db4686b6c71a65b0211a4c04f3e067"
+checksum = "708ec80d7ecc4daf39980a000db7084dd3593106fb224c9bf909a87d0c3ebe21"
 dependencies = [
  "half",
  "safetensors",
@@ -4305,9 +4458,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-runtime"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5de1b4133ad29cf19e64bfea582b9c61919aca6de672b0bc61a33abcd9e78469"
+checksum = "9f5fd0b8889267c671e4b721a3261c56aef8e0ced1b6f370736cbe6814c03e72"
 dependencies = [
  "rusqlite",
  "serde",
@@ -4321,9 +4474,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-server"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2fb5ded3413eb3eba8ec87c933f198608816eec0cf12b7ac48e5c4a4a769d95"
+checksum = "4a0e0c91fcb33a114ff29dc5d21d7c53622b0fa0ba53e298772ed84660d491ef"
 dependencies = [
  "async-trait",
  "axum",
@@ -4336,6 +4489,7 @@ dependencies = [
  "subtle",
  "tensa",
  "tensa-core",
+ "tensa-guidance",
  "tensa-runtime",
  "thiserror 2.0.21",
  "tokio",
@@ -4345,9 +4499,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-tensor"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d15f199b95fcde20a7bf5a72a7ac4dee371091cd0e8fcd39320d0c9e7efc1a0e"
+checksum = "55b91655b6c1c0afa5ffe88687b6dc899ae026201748215dfe34d50699dabbe3"
 dependencies = [
  "half",
  "rayon",
@@ -4363,9 +4517,9 @@ dependencies = [
 
 [[package]]
 name = "tensa-vision-train"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46959bd8d8bc071f6360a6f545c5cb74f3d4be86a491775f9e06cd6047fbedf5"
+checksum = "88778f35b70a7159b9377687bf0ae3623b22e473178b6936e6c0b201eb451c1d"
 dependencies = [
  "serde",
  "tensa-autograd",
@@ -4496,7 +4650,7 @@ dependencies = [
  "dary_heap",
  "derive_builder",
  "esaxx-rs",
- "fancy-regex",
+ "fancy-regex 0.17.0",
  "getrandom 0.3.4",
  "itertools 0.14.0",
  "log",
@@ -4838,6 +4992,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
+name = "unicode-general-category"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b993bddc193ae5bd0d623b49ec06ac3e9312875fdae725a975c51db1cc1677f"
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4943,6 +5103,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "uuid-simd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23b082222b4f6619906941c17eb2297fff4c2fb96cb60164170522942a200bd8"
+dependencies = [
+ "outref",
+ "vsimd",
+]
+
+[[package]]
 name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4959,6 +5129,12 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vsimd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
 
 [[package]]
 name = "walkdir"

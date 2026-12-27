@@ -4,7 +4,7 @@ A native macOS menu-bar local multi-model daemon built with [nsh.dev](https://ns
 
 ## Highlights
 
-- **Embedded Tensa 0.14.0**
+- **Embedded Tensa 0.15.0**
   - The native module links the crates.io releases of `tensa-server`, `tensa`, `tensa-runtime`, `tensa-core` and the enabled model crates. The app owns one in-process `TensaHost` and one shared Metal model manager.
   - The default build registers local Gemma 4, Qwen4 and Cohere ASR checkpoints. Other catalog entries show their compatibility status.
   - Supports **simultaneous multi-model GPU residency** within the shared Metal working-set budget, with automatic LRU eviction when memory pressure requires it.
@@ -24,9 +24,9 @@ A native macOS menu-bar local multi-model daemon built with [nsh.dev](https://ns
 
 ## Tensa compatibility
 
-Tensa 0.14.0 supports Gemma 4 MLX checkpoints with mixed 4-, 5-, 6- and 8-bit weights, including `unsloth/gemma-4-E4B-it-UD-MLX-4bit`. Metal inference reads packed 5- and 6-bit weights directly, preserving their original scales and biases. The speed chart uses average decode throughput when per-token metrics are unavailable.
+Tensa 0.15.0 supports Gemma 4 MLX checkpoints with mixed 4-, 5-, 6- and 8-bit weights, including `unsloth/gemma-4-E4B-it-UD-MLX-4bit`. Metal inference reads packed 5- and 6-bit weights directly, preserving their original scales and biases. The speed chart uses average decode throughput when per-token metrics are unavailable.
 
-Tensa 0.14 rejects single-file and indexed weight symlinks that point outside the snapshot. Tensamo creates a temporary directory of hard links to the same repository’s Hugging Face blobs and removes it on graceful shutdown. The cache and engine data directory must be on the same filesystem for this to work.
+Tensa 0.15 rejects single-file and indexed weight symlinks that point outside the snapshot. Tensamo creates a temporary directory of hard links to the same repository’s Hugging Face blobs and removes it on graceful shutdown. The cache and engine data directory must be on the same filesystem for this to work.
 
 The supervisor creates a fresh token for each session. Only `/health` is public. Use a Bearer token or `x-api-key` for `/metrics` and `/v1/*`. Chat requests accept the repository ID, its short name, and the `tensamo/` forms of both, in original or lowercase spelling. A restart drains requests and unloads models before opening the next session.
 
@@ -37,6 +37,32 @@ The supervisor creates a fresh token for each session. Only `/health` is public.
 | `cohere-asr` | `tensa-cohere-asr` | Multipart WAV transcription at `/v1/audio/transcriptions` with JSON output |
 
 The supervisor chooses Hugging Face, a custom mirror, or the local ModelScope bridge per session. It sends the Hugging Face token only to the official endpoint.
+
+### Structured chat output
+
+On `/v1/chat/completions`, omit `response_format`, set it to `null`, or use `{"type":"text"}` for normal chat. For a raw JSON object use `{"type":"json_object"}`. To constrain the result, include a named schema such as the following request field.
+
+```json
+{
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "sum",
+      "strict": true,
+      "schema": {
+        "type": "object",
+        "properties": { "answer": { "type": "integer" } },
+        "required": ["answer"],
+        "additionalProperties": false
+      }
+    }
+  }
+}
+```
+
+Structured requests require non-streaming chat with no tools or stop strings. They disable thinking, including on reasoner aliases. In [Tensa 0.15.0](https://github.com/tyrchen/tensa/pull/220), Gemma 4 and Qwen4 use llguidance to enforce the grammar from the first token with speculative decoding disabled. The server returns the exact validated JSON text in `message.content`, even when `strict` is false or omitted. Schema validation resolves `$ref` offline with HTTP and file retrieval disabled.
+
+Malformed or oversized formats, invalid or unsupported schemas, and unsupported request combinations return HTTP 400. Truncated or invalid output returns HTTP 500 with `invalid_model_output`. Cancelled requests return HTTP 503.
 
 ### Adding an engine
 

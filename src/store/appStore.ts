@@ -118,7 +118,7 @@ const DEFAULT_HW: HardwareProfile = {
 const DEFAULT_AVAIL: EngineAvailability = {
   tensaReady: false,
   tensaPath: "",
-  tensaVersion: "0.14.0",
+  tensaVersion: "0.15.0",
   tensaNote: "",
 };
 

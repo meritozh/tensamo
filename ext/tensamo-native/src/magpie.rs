@@ -58,10 +58,10 @@ pub fn find_magpie_binary() -> Option<PathBuf> {
         PathBuf::from("/opt/homebrew/bin/magpie"),
         PathBuf::from("/usr/local/bin/magpie"),
     ];
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            candidates.push(PathBuf::from(home).join(".local/bin/magpie"));
-        }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        candidates.push(PathBuf::from(home).join(".local/bin/magpie"));
     }
     candidates.into_iter().find(|p| p.is_file())
 }
@@ -297,49 +297,54 @@ fn detect_plugin_state_from_config(
     let mut connected = false;
     let mut spec = String::new();
 
-    if let Some(plugins_val) = read_json_file(&config_dir.join("plugins.json")) {
-        if let Some(arr) = plugins_val.get("plugins").and_then(Value::as_array) {
-            for entry in arr {
-                let s = entry
-                    .get("spec")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if is_tensamo_plugin_spec(s, install_dir) {
-                    spec = s.to_owned();
-                    if is_plugin_entry_enabled(entry) {
-                        installed = true;
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
-    if let Some(providers_val) = read_json_file(&config_dir.join("plugin-providers.json")) {
-        if let Some(arr) = providers_val.as_array() {
-            for entry in arr {
-                if entry.get("id").and_then(Value::as_str) == Some(PROVIDER_ID) {
+    if let Some(plugins_val) = read_json_file(&config_dir.join("plugins.json"))
+        && let Some(arr) = plugins_val.get("plugins").and_then(Value::as_array)
+    {
+        for entry in arr {
+            let s = entry
+                .get("spec")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if is_tensamo_plugin_spec(s, install_dir) {
+                spec = s.to_owned();
+                if is_plugin_entry_enabled(entry) {
                     installed = true;
-                    if spec.is_empty() {
-                        if let Some(s) = entry.get("spec").and_then(Value::as_str) {
-                            spec = s.to_owned();
-                        }
-                    }
-                    if entry.get("signedIn").and_then(Value::as_bool).unwrap_or(false) {
-                        connected = true;
-                    }
-                    break;
                 }
+                break;
             }
         }
     }
 
-    if !connected {
-        if let Some(auth_val) = read_json_file(&config_dir.join("plugin-auth.json")) {
-            if auth_val.as_object().is_some_and(|obj| obj.contains_key(PROVIDER_ID)) {
-                connected = true;
+    if let Some(providers_val) = read_json_file(&config_dir.join("plugin-providers.json"))
+        && let Some(arr) = providers_val.as_array()
+    {
+        for entry in arr {
+            if entry.get("id").and_then(Value::as_str) == Some(PROVIDER_ID) {
+                installed = true;
+                if spec.is_empty()
+                    && let Some(s) = entry.get("spec").and_then(Value::as_str)
+                {
+                    spec = s.to_owned();
+                }
+                if entry
+                    .get("signedIn")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    connected = true;
+                }
+                break;
             }
         }
+    }
+
+    if !connected
+        && let Some(auth_val) = read_json_file(&config_dir.join("plugin-auth.json"))
+        && auth_val
+            .as_object()
+            .is_some_and(|obj| obj.contains_key(PROVIDER_ID))
+    {
+        connected = true;
     }
 
     (installed, connected, spec)
@@ -406,22 +411,20 @@ fn probe_status_at(
         .args(["status", "--json"])
         .stdin(Stdio::null())
         .output()
+        && out.status.success()
+        && let Ok(v) = serde_json::from_slice::<Value>(&out.stdout)
     {
-        if out.status.success() {
-            if let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) {
-                st.running = v.get("running").and_then(Value::as_bool).unwrap_or(false);
-                st.version = v
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                st.gateway_url = v
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .unwrap_or("http://127.0.0.1:3425")
-                    .to_owned();
-            }
-        }
+        st.running = v.get("running").and_then(Value::as_bool).unwrap_or(false);
+        st.version = v
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        st.gateway_url = v
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("http://127.0.0.1:3425")
+            .to_owned();
     }
 
     let install_dir = state_dir.join("magpie-plugin");
@@ -545,11 +548,12 @@ pub fn install_plugin() -> Result<MagpieStatus, String> {
         }
     }
 
-    if let Some(ref old_spec) = existing_spec {
-        if old_spec != &install_dir_str && !Path::new(old_spec).exists() {
-            let _ = run_magpie(&bin, &["plugin", "rm", old_spec]);
-            existing_spec = None;
-        }
+    if let Some(ref old_spec) = existing_spec
+        && old_spec != &install_dir_str
+        && !Path::new(old_spec).exists()
+    {
+        let _ = run_magpie(&bin, &["plugin", "rm", old_spec]);
+        existing_spec = None;
     }
 
     match existing_spec {
@@ -569,36 +573,36 @@ pub fn install_plugin() -> Result<MagpieStatus, String> {
     let _ = trigger_sync();
 
     let mut st = probe_status("", false);
-    if !st.plugin_installed || !st.plugin_connected {
-        if let Some(val) = plugin_list_json(&bin) {
-            if let Some(plugins) = val.get("plugins").and_then(Value::as_array) {
-                for entry in plugins {
-                    let s = entry
-                        .get("spec")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    if is_tensamo_plugin_spec(s, &install_dir) && is_plugin_entry_enabled(entry) {
-                        st.plugin_installed = true;
-                        st.plugin_spec = s.to_owned();
-                        break;
-                    }
+    if (!st.plugin_installed || !st.plugin_connected)
+        && let Some(val) = plugin_list_json(&bin)
+    {
+        if let Some(plugins) = val.get("plugins").and_then(Value::as_array) {
+            for entry in plugins {
+                let s = entry
+                    .get("spec")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if is_tensamo_plugin_spec(s, &install_dir) && is_plugin_entry_enabled(entry) {
+                    st.plugin_installed = true;
+                    st.plugin_spec = s.to_owned();
+                    break;
                 }
             }
-            if let Some(providers) = val.get("providers").and_then(Value::as_array) {
-                for entry in providers {
-                    if entry.get("id").and_then(Value::as_str) == Some(PROVIDER_ID)
-                        && entry
-                            .get("signedIn")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                    {
-                        st.plugin_connected = true;
-                        break;
-                    }
-                }
-            }
-            st.provider_registered = st.plugin_installed && st.plugin_connected;
         }
+        if let Some(providers) = val.get("providers").and_then(Value::as_array) {
+            for entry in providers {
+                if entry.get("id").and_then(Value::as_str) == Some(PROVIDER_ID)
+                    && entry
+                        .get("signedIn")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                {
+                    st.plugin_connected = true;
+                    break;
+                }
+            }
+        }
+        st.provider_registered = st.plugin_installed && st.plugin_connected;
     }
 
     Ok(st)

@@ -46,11 +46,13 @@ enum ProxyError {
     Upstream(String),
 }
 
+type TimedCache<K, V> = Mutex<HashMap<K, (Instant, BTreeMap<String, V>)>>;
+
 struct AdapterState {
     upstream_base: String,
     client: Client,
-    refs_cache: Mutex<HashMap<String, (Instant, BTreeMap<String, String>)>>,
-    files_cache: Mutex<HashMap<(String, String), (Instant, BTreeMap<String, FileEntry>)>>,
+    refs_cache: TimedCache<String, String>,
+    files_cache: TimedCache<(String, String), FileEntry>,
 }
 
 impl AdapterState {

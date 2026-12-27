@@ -108,15 +108,15 @@ pub fn inspect_model_path(path_str: &str) -> Result<LocalModelInfo, String> {
 
 fn candidate_hf_hub_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(v) = std::env::var("HF_HUB_CACHE") {
-        if !v.is_empty() {
-            dirs.push(PathBuf::from(v));
-        }
+    if let Ok(v) = std::env::var("HF_HUB_CACHE")
+        && !v.is_empty()
+    {
+        dirs.push(PathBuf::from(v));
     }
-    if let Ok(v) = std::env::var("HF_HOME") {
-        if !v.is_empty() {
-            dirs.push(PathBuf::from(v).join("hub"));
-        }
+    if let Ok(v) = std::env::var("HF_HOME")
+        && !v.is_empty()
+    {
+        dirs.push(PathBuf::from(v).join("hub"));
     }
     if let Ok(home) = std::env::var("HOME") {
         let default_hub = PathBuf::from(home).join(".cache/huggingface/hub");
