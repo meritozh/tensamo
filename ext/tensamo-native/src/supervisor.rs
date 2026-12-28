@@ -2,18 +2,19 @@
 use crate::{adapters, host, hub, magpie, models, modelscope_proxy};
 use nsh_core::prelude::*;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs::File,
     io::Read,
     net::TcpListener,
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tensa_server::ShutdownSignal;
+use tensa_runtime::{AcquireOptions, ModelManager, ModelState, RuntimeEvent};
+use tensa_server::{ShutdownSignal, host::HostControl};
 use tokio::sync::Notify;
 use tracing_subscriber::prelude::*;
 
@@ -26,6 +27,42 @@ pub struct EngineAvailability {
     pub tensa_path: String,
     pub tensa_version: String,
     pub tensa_note: String,
+}
+
+pub(crate) type LiveTtls = Arc<RwLock<HashMap<String, Duration>>>;
+
+pub(crate) fn idle_duration(seconds: u64) -> Duration {
+    if seconds == 0 {
+        Duration::MAX
+    } else {
+        Duration::from_secs(seconds)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct ModelRuntimeConfig {
+    pub model_id: String,
+    #[prop(default)]
+    pub max_context: u32,
+    #[prop(default)]
+    pub effective_context: u32,
+    /// Per-model idle unload TTL in seconds (0 = never).
+    #[prop(default)]
+    pub idle_release_s: u64,
+    #[prop(default)]
+    pub no_vision: bool,
+    #[prop(default)]
+    pub max_concurrency: u32,
+    #[prop(default)]
+    pub tensa_profile: String,
+    #[prop(default)]
+    pub tensa_mtp: bool,
+    #[prop(default)]
+    pub tensa_mtp_depth: u32,
+    #[prop(default)]
+    pub tensa_dense_bits: String,
+    #[prop(default)]
+    pub tensa_ple_resident: bool,
 }
 
 /// Unified launch configuration passed from TSX to the Rust supervisor.
@@ -48,7 +85,9 @@ pub struct EngineStartConfig {
     /// Effective context tokens advertised to Magpie.
     pub effective_context: u32,
     /// Idle unload TTL in seconds (`0` = keep loaded / disable auto-unload).
-    pub idle_release_s: u32,
+    pub idle_release_s: u64,
+    #[prop(default)]
+    pub model_configs: Vec<ModelRuntimeConfig>,
     /// When `true`, start in standby (0 GB GPU memory) and auto-load weights on request.
     pub lazy_load: bool,
     /// Disable vision projector when true.
@@ -101,6 +140,9 @@ enum ActiveBackend {
         shutdown: ShutdownSignal,
         done: Arc<Notify>,
         finished: Arc<AtomicBool>,
+        control: Option<HostControl>,
+        models: Option<ModelManager>,
+        live_ttls: Option<LiveTtls>,
     },
 }
 
@@ -111,6 +153,7 @@ struct SupervisorState {
     model_variant: String,
     has_vision: bool,
     registered_models: Vec<String>,
+    model_configs: HashMap<String, ModelRuntimeConfig>,
     sync_magpie: bool,
     internal_port: u32,
     internal_token: String,
@@ -136,6 +179,7 @@ impl Default for SupervisorState {
             model_variant: String::new(),
             has_vision: false,
             registered_models: Vec::new(),
+            model_configs: HashMap::new(),
             sync_magpie: true,
             internal_port: 0,
             internal_token: String::new(),
@@ -299,15 +343,55 @@ fn backend_pid(guard: &SupervisorState) -> u32 {
     }
 }
 
-fn build_runtime_models_list(
-    registered_ids: &[String],
-    primary_id: &str,
-    primary_name: &str,
-    primary_variant: &str,
+// Capture one generation under the supervisor lock, then scan disk after releasing it.
+#[derive(Default)]
+struct RuntimeCatalog {
+    registered_ids: Vec<String>,
+    model_configs: HashMap<String, ModelRuntimeConfig>,
+    primary_id: String,
+    primary_name: String,
+    primary_variant: String,
     primary_ctx: u32,
     primary_has_vision: bool,
+}
+
+impl SupervisorState {
+    fn runtime_catalog(&self) -> RuntimeCatalog {
+        RuntimeCatalog {
+            registered_ids: self.registered_models.clone(),
+            model_configs: self.model_configs.clone(),
+            primary_id: self.model_id.clone(),
+            primary_name: self.model_name.clone(),
+            primary_variant: self.model_variant.clone(),
+            primary_ctx: self.effective_context,
+            primary_has_vision: self.has_vision,
+        }
+    }
+}
+
+fn build_runtime_models_list(
+    scanned: Vec<models::LocalModelInfo>,
+    catalog: &RuntimeCatalog,
 ) -> Vec<magpie::RuntimeModelInfo> {
-    let scanned = models::scan_local_models();
+    let registered_ids = &catalog.registered_ids;
+    let model_configs = &catalog.model_configs;
+    let primary_id = catalog.primary_id.as_str();
+    let context_for = |id: &str, native: u32| {
+        let configured = match model_configs.get(id) {
+            Some(mc) if mc.effective_context > 0 => mc.effective_context,
+            Some(mc) => mc.max_context,
+            None if id == primary_id => catalog.primary_ctx,
+            None => 0,
+        };
+        if configured > 0 {
+            configured
+        } else if native > 0 {
+            native
+        } else {
+            131_072
+        }
+    };
+    let vision_enabled = |id: &str| !model_configs.get(id).is_some_and(|mc| mc.no_vision);
     let runnable_local: Vec<models::LocalModelInfo> = scanned
         .into_iter()
         .filter(|m| m.supported_engines.iter().any(|e| e == "tensa"))
@@ -328,13 +412,7 @@ fn build_runtime_models_list(
         let lower_id = lm.id.to_ascii_lowercase();
         let reasoning =
             cap == "chat" && (lower_id.contains("qwen4") || lower_id.contains("thinking"));
-        let context = if lm.id == primary_id && primary_ctx > 0 {
-            primary_ctx
-        } else if lm.native_context > 0 {
-            lm.native_context
-        } else {
-            131_072
-        };
+        let context = context_for(&lm.id, lm.native_context);
         out.push(magpie::RuntimeModelInfo {
             id: lm.id.clone(),
             name: lm.name.clone(),
@@ -342,7 +420,7 @@ fn build_runtime_models_list(
             architecture: lm.architecture.clone(),
             capability: cap.to_owned(),
             context,
-            has_vision: lm.has_vision,
+            has_vision: lm.has_vision && vision_enabled(&lm.id),
             reasoning,
         });
     }
@@ -357,8 +435,8 @@ fn build_runtime_models_list(
         let is_primary = reg_id == primary_id;
         out.push(magpie::RuntimeModelInfo {
             id: reg_id.clone(),
-            name: if is_primary && !primary_name.is_empty() {
-                primary_name.to_owned()
+            name: if is_primary && !catalog.primary_name.is_empty() {
+                catalog.primary_name.clone()
             } else {
                 reg_id
                     .rsplit_once('/')
@@ -366,18 +444,14 @@ fn build_runtime_models_list(
                     .unwrap_or_else(|| reg_id.clone())
             },
             variant: if is_primary {
-                primary_variant.to_owned()
+                catalog.primary_variant.clone()
             } else {
                 String::new()
             },
             architecture: String::new(),
             capability: cap.to_owned(),
-            context: if is_primary && primary_ctx > 0 {
-                primary_ctx
-            } else {
-                131_072
-            },
-            has_vision: is_primary && primary_has_vision,
+            context: context_for(reg_id, 0),
+            has_vision: is_primary && catalog.primary_has_vision && vision_enabled(reg_id),
             reasoning: cap == "chat"
                 && (lower_id.contains("qwen4") || lower_id.contains("thinking")),
         });
@@ -388,19 +462,7 @@ fn build_runtime_models_list(
 
 /// Triggers a manual re-sync of the running Tensa daemon & all local models into Magpie via `runtime.json`.
 pub fn resync_magpie_now() -> Result<String, String> {
-    let (
-        gen_id,
-        ready,
-        port,
-        engine_pid,
-        token,
-        reg_ids,
-        primary_id,
-        primary_name,
-        primary_variant,
-        primary_ctx,
-        primary_vision,
-    ) = {
+    let (gen_id, ready, port, engine_pid, token, catalog) = {
         let guard = state().lock().unwrap();
         (
             guard.generation,
@@ -408,26 +470,14 @@ pub fn resync_magpie_now() -> Result<String, String> {
             guard.internal_port,
             backend_pid(&guard),
             guard.internal_token.clone(),
-            guard.registered_models.clone(),
-            guard.model_id.clone(),
-            guard.model_name.clone(),
-            guard.model_variant.clone(),
-            guard.effective_context,
-            guard.has_vision,
+            guard.runtime_catalog(),
         )
     };
     if !ready || port == 0 {
         return Err("Tensa daemon is not ready yet".to_owned());
     }
-    let runtime_models = build_runtime_models_list(
-        &reg_ids,
-        &primary_id,
-        &primary_name,
-        &primary_variant,
-        primary_ctx,
-        primary_vision,
-    );
-    let primary_opt = (!primary_id.is_empty()).then_some(primary_id.as_str());
+    let runtime_models = build_runtime_models_list(models::scan_local_models(), &catalog);
+    let primary_opt = (!catalog.primary_id.is_empty()).then_some(catalog.primary_id.as_str());
     {
         let guard = state().lock().unwrap();
         if guard.generation != gen_id || guard.phase != "ready" {
@@ -488,20 +538,7 @@ pub fn resync_magpie_now() -> Result<String, String> {
 
 /// Writes `runtime.json` and marks Magpie synced right after one-click plugin install.
 pub fn refresh_runtime_after_plugin_install() {
-    let (
-        gen_id,
-        ready,
-        should_sync,
-        port,
-        engine_pid,
-        token,
-        reg_ids,
-        primary_id,
-        primary_name,
-        primary_variant,
-        primary_ctx,
-        primary_vision,
-    ) = {
+    let (gen_id, ready, should_sync, port, engine_pid, token, catalog) = {
         let guard = state().lock().unwrap();
         (
             guard.generation,
@@ -510,26 +547,14 @@ pub fn refresh_runtime_after_plugin_install() {
             guard.internal_port,
             backend_pid(&guard),
             guard.internal_token.clone(),
-            guard.registered_models.clone(),
-            guard.model_id.clone(),
-            guard.model_name.clone(),
-            guard.model_variant.clone(),
-            guard.effective_context,
-            guard.has_vision,
+            guard.runtime_catalog(),
         )
     };
     if !ready || !should_sync || port == 0 {
         return;
     }
-    let runtime_models = build_runtime_models_list(
-        &reg_ids,
-        &primary_id,
-        &primary_name,
-        &primary_variant,
-        primary_ctx,
-        primary_vision,
-    );
-    let primary_opt = (!primary_id.is_empty()).then_some(primary_id.as_str());
+    let runtime_models = build_runtime_models_list(models::scan_local_models(), &catalog);
+    let primary_opt = (!catalog.primary_id.is_empty()).then_some(catalog.primary_id.as_str());
     let wrote = {
         let guard = state().lock().unwrap();
         if guard.generation != gen_id || guard.phase != "ready" {
@@ -585,18 +610,7 @@ pub fn clear_magpie_synced() {
 
 fn spawn_magpie_sync_on_ready(gen_id: u64) {
     std::thread::spawn(move || {
-        let (
-            should_write,
-            port,
-            engine_pid,
-            token,
-            reg_ids,
-            primary_id,
-            primary_name,
-            primary_variant,
-            primary_ctx,
-            primary_vision,
-        ) = {
+        let (should_write, port, engine_pid, token, catalog) = {
             let guard = state().lock().unwrap();
             if guard.generation != gen_id || guard.phase != "ready" {
                 return;
@@ -606,26 +620,14 @@ fn spawn_magpie_sync_on_ready(gen_id: u64) {
                 guard.internal_port,
                 backend_pid(&guard),
                 guard.internal_token.clone(),
-                guard.registered_models.clone(),
-                guard.model_id.clone(),
-                guard.model_name.clone(),
-                guard.model_variant.clone(),
-                guard.effective_context,
-                guard.has_vision,
+                guard.runtime_catalog(),
             )
         };
         if !should_write || port == 0 {
             return;
         }
-        let runtime_models = build_runtime_models_list(
-            &reg_ids,
-            &primary_id,
-            &primary_name,
-            &primary_variant,
-            primary_ctx,
-            primary_vision,
-        );
-        let primary_opt = (!primary_id.is_empty()).then_some(primary_id.as_str());
+        let runtime_models = build_runtime_models_list(models::scan_local_models(), &catalog);
+        let primary_opt = (!catalog.primary_id.is_empty()).then_some(catalog.primary_id.as_str());
         let write = {
             let guard = state().lock().unwrap();
             if guard.generation != gen_id || guard.phase != "ready" {
@@ -716,10 +718,8 @@ pub fn start_engine(cfg: EngineStartConfig) -> Result<SupervisorSnapshot, String
     let finished = Arc::new(AtomicBool::new(false));
     let effective_ctx = if cfg.effective_context > 0 {
         cfg.effective_context
-    } else if cfg.max_context > 0 {
-        cfg.max_context
     } else {
-        131_072
+        cfg.max_context
     };
 
     let next_gen = state().lock().unwrap().generation + 1;
@@ -730,7 +730,13 @@ pub fn start_engine(cfg: EngineStartConfig) -> Result<SupervisorSnapshot, String
         let mut guard = state().lock().unwrap();
         guard.generation = next_gen;
         guard.phase = "loading".to_owned();
-        guard.model_id = cfg.model_id.clone();
+        guard.model_id = cfg.model_id.trim().to_owned();
+        guard.model_configs = cfg
+            .model_configs
+            .iter()
+            .rev()
+            .map(|mc| (mc.model_id.clone(), mc.clone()))
+            .collect();
         guard.model_name = cfg.model_name.clone();
         guard.model_variant = cfg.model_variant.clone();
         guard.has_vision = cfg.has_vision;
@@ -752,6 +758,9 @@ pub fn start_engine(cfg: EngineStartConfig) -> Result<SupervisorSnapshot, String
             shutdown: shutdown.clone(),
             done: done.clone(),
             finished: finished.clone(),
+            control: None,
+            models: None,
+            live_ttls: None,
         };
         guard.generation
     };
@@ -760,8 +769,8 @@ pub fn start_engine(cfg: EngineStartConfig) -> Result<SupervisorSnapshot, String
         let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
         let should_write_stopped = {
             let mut g = state().lock().unwrap();
-            let write_stopped = g.generation == gen_id
-                && (g.sync_magpie || magpie::has_explicit_state_dir());
+            let write_stopped =
+                g.generation == gen_id && (g.sync_magpie || magpie::has_explicit_state_dir());
             if g.generation == gen_id {
                 if let Err(err) = result {
                     let msg = format!("{err:#}");
@@ -792,17 +801,162 @@ pub fn start_engine(cfg: EngineStartConfig) -> Result<SupervisorSnapshot, String
     Ok(get_snapshot())
 }
 
-pub fn ready(gen_id: u64, ids: Vec<String>) {
+pub fn ready(
+    gen_id: u64,
+    ids: Vec<String>,
+    manager: HostControl,
+    models_mgr: Option<ModelManager>,
+    ttls: LiveTtls,
+) {
     let mut g = state().lock().unwrap();
     if g.generation != gen_id || g.stop_requested {
         return;
     }
+    let ActiveBackend::InProcess {
+        control,
+        models,
+        live_ttls,
+        ..
+    } = &mut g.backend
+    else {
+        return;
+    };
+    *control = Some(manager);
+    *models = models_mgr;
+    *live_ttls = Some(ttls);
     g.registered_models = ids;
     g.phase = "ready".into();
     g.load_stage = "Ready".into();
     g.load_progress = 1.0;
     drop(g);
     spawn_magpie_sync_on_ready(gen_id);
+}
+
+pub(crate) fn spawn_ttl_sync_task(
+    control: HostControl,
+    models: Option<ModelManager>,
+    live_ttls: LiveTtls,
+    shutdown: ShutdownSignal,
+) -> tokio::task::JoinHandle<()> {
+    let mut events = models
+        .as_ref()
+        .map(ModelManager::subscribe_events)
+        .unwrap_or_else(|| control.subscribe());
+    tokio::spawn(async move {
+        loop {
+            let evt = tokio::select! {
+                _ = shutdown.wait() => break,
+                res = events.recv() => match res {
+                    Ok(evt) => evt,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+            };
+            if let RuntimeEvent::ModelLoaded { model_id, .. } = evt {
+                let Some(dur) = live_ttls.read().ok().and_then(|m| m.get(&model_id).copied()) else {
+                    continue;
+                };
+                let _lease = match &models {
+                    Some(mgr) => match mgr.try_acquire_if_ready(&model_id) {
+                        Some(lease) => Some(lease),
+                        None => continue,
+                    },
+                    None => None,
+                };
+                let pinned = control
+                    .models()
+                    .into_iter()
+                    .find(|m| m.descriptor.id == model_id)
+                    .is_some_and(|m| m.pinned);
+                if pinned && dur != Duration::MAX {
+                    continue;
+                }
+                let _ = control
+                    .preload(
+                        &model_id,
+                        AcquireOptions {
+                            keep_alive: Some(dur),
+                            pin: false,
+                        },
+                    )
+                    .await;
+            }
+        }
+    })
+}
+
+pub fn set_model_ttl(model_id: &str, idle_release_s: u64) -> Result<bool, String> {
+    let (control, models, ttls) = {
+        let mut g = state().lock().unwrap();
+        if let Some(mc) = g.model_configs.get_mut(model_id) {
+            mc.idle_release_s = idle_release_s;
+        }
+        if g.phase != "ready" {
+            return Ok(false);
+        }
+        let ActiveBackend::InProcess {
+            control: Some(control),
+            models,
+            live_ttls: Some(ttls),
+            ..
+        } = &g.backend
+        else {
+            return Ok(false);
+        };
+        (control.clone(), models.clone(), ttls.clone())
+    };
+    apply_model_ttl(control, models.as_ref(), &ttls, model_id, idle_release_s)
+}
+
+fn apply_model_ttl(
+    control: HostControl,
+    models: Option<&ModelManager>,
+    ttls: &LiveTtls,
+    model_id: &str,
+    seconds: u64,
+) -> Result<bool, String> {
+    let dur = idle_duration(seconds);
+    ttls.write()
+        .map_err(|e| e.to_string())?
+        .insert(model_id.to_owned(), dur);
+    let Some(snapshot) = control
+        .models()
+        .into_iter()
+        .find(|m| m.descriptor.id == model_id)
+    else {
+        return Ok(false);
+    };
+    match snapshot.state {
+        ModelState::Unloaded | ModelState::Loading | ModelState::Unloading => Ok(true),
+        ModelState::Ready if snapshot.pinned && seconds > 0 => Ok(false),
+        ModelState::Ready => {
+            // Hold a ready lease before calling preload so eviction/unload cannot race
+            // and trigger an unintended cold load from disk.
+            let _lease = match models {
+                Some(mgr) => match mgr.try_acquire_if_ready(model_id) {
+                    Some(lease) => Some(lease),
+                    None => return Ok(true),
+                },
+                None => None,
+            };
+            // The synchronous bridge can itself be called from a Tokio runtime.
+            let id = model_id.to_owned();
+            std::thread::spawn(move || {
+                runtime()
+                    .block_on(control.preload(
+                        &id,
+                        AcquireOptions {
+                            keep_alive: Some(dur),
+                            pin: false,
+                        },
+                    ))
+                    .map(|_| true)
+                    .map_err(|e| e.to_string())
+            })
+            .join()
+            .map_err(|_| "TTL update thread panicked".to_owned())?
+        }
+    }
 }
 
 fn hub_config(cfg: &EngineStartConfig, gen_id: u64) -> Result<hub::HubConfig, String> {
@@ -885,6 +1039,7 @@ fn stop_locked(timeout: Duration, notify_magpie: bool) -> Result<(), String> {
             shutdown,
             done,
             finished,
+            ..
         } = &g.backend
         else {
             g.phase = "stopped".into();
@@ -935,5 +1090,165 @@ pub fn tensamo_data_dir() -> PathBuf {
         PathBuf::from(home).join("Library/Application Support/dev.tensamo.app")
     } else {
         PathBuf::from("/tmp/tensamo")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_catalog_resolves_each_context_and_vision_independently() {
+        let local = |id: &str, native_context| models::LocalModelInfo {
+            id: id.into(),
+            has_vision: true,
+            native_context,
+            supported_engines: vec!["tensa".into()],
+            ..Default::default()
+        };
+        let scanned = vec![
+            local("primary", 4096),
+            local("second", 8192),
+            local("third", 0),
+        ];
+        let ids = ["primary", "second", "third", "external"].map(String::from);
+        let configs = [
+            ("primary", 0, 0, true),
+            ("second", 8000, 7000, false),
+            ("external", 16000, 0, false),
+        ]
+        .into_iter()
+        .map(|(id, max_context, effective_context, no_vision)| {
+            (
+                id.into(),
+                ModelRuntimeConfig {
+                    model_id: id.into(),
+                    max_context,
+                    effective_context,
+                    no_vision,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+        let mut catalog = RuntimeCatalog {
+            registered_ids: ids.to_vec(),
+            model_configs: configs,
+            primary_id: "primary".into(),
+            primary_ctx: 32000,
+            primary_has_vision: true,
+            ..Default::default()
+        };
+        let rows = build_runtime_models_list(scanned.clone(), &catalog);
+        assert_eq!(
+            rows.iter()
+                .map(|m| (m.context, m.has_vision))
+                .collect::<Vec<_>>(),
+            [(4096, false), (7000, true), (131_072, true), (16000, false)]
+        );
+        catalog.model_configs.clear();
+        let legacy = build_runtime_models_list(scanned, &catalog);
+        assert_eq!(legacy[0].context, 32000);
+        assert_eq!(legacy[1].context, 8192);
+    }
+
+    #[cfg(feature = "gemma4")]
+    #[tokio::test]
+    async fn live_ttl_skips_cold_load_and_switches_ready_slot_without_pinning() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let ttls = LiveTtls::default();
+        let models_sink = Arc::new(OnceLock::new());
+        let id = "test/gemma4";
+        let adapter = adapters::Adapter {
+            id: id.into(),
+            aliases: vec![],
+            family: &adapters::TEST_CHAT,
+            bytes: 1,
+            files: hub::ResolvedModel {
+                model_dir: dir.path().into(),
+                #[cfg(feature = "qwen4")]
+                tokenizer_path: None,
+                #[cfg(feature = "qwen4")]
+                chat_template_path: None,
+            },
+            native_context: 4096,
+            model_config: ModelRuntimeConfig {
+                model_id: id.into(),
+                ..Default::default()
+            },
+            live_ttls: ttls.clone(),
+            models_sink: Some(models_sink.clone()),
+        };
+        let host = tensa_server::host::TensaHost::builder()
+            .data_dir(dir.path())
+            .default_chat_model(id)
+            .register_adapter(adapter)
+            .build()
+            .await?;
+        let control = host.control();
+        let mgr = models_sink.get().cloned();
+        assert!(mgr.is_some());
+        let shutdown = ShutdownSignal::new();
+        let sync_task = spawn_ttl_sync_task(
+            control.clone(),
+            mgr.clone(),
+            ttls.clone(),
+            shutdown.clone(),
+        );
+        let update = |seconds| {
+            apply_model_ttl(control.clone(), mgr.as_ref(), &ttls, id, seconds).unwrap()
+        };
+        assert!(update(604_800));
+        assert_eq!(ttls.read().unwrap()[id], Duration::from_secs(604_800));
+        assert_eq!(control.models()[0].state, ModelState::Unloaded);
+        // Simulate a stale initial preload (60s) while live_ttls already holds 604_800s;
+        // the ModelLoaded sync task must re-apply 604_800s automatically once loaded.
+        control
+            .preload(
+                id,
+                AcquireOptions {
+                    keep_alive: Some(Duration::from_secs(60)),
+                    pin: false,
+                },
+            )
+            .await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while control.models()[0].keep_alive_s != Some(604_800) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "ModelLoaded sync task did not re-apply updated TTL: {:?}",
+                control.models()[0].keep_alive_s
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        for (seconds, expected) in [
+            (0, None),
+            (5_000_000_000, Some(5_000_000_000)),
+            (60, Some(60)),
+        ] {
+            assert!(update(seconds));
+            let model = &control.models()[0];
+            assert_eq!(model.state, ModelState::Ready);
+            assert!(!model.pinned);
+            assert_eq!(model.keep_alive_s, expected);
+            assert_eq!(ttls.read().unwrap()[id], idle_duration(seconds));
+        }
+        control
+            .preload(
+                id,
+                AcquireOptions {
+                    keep_alive: None,
+                    pin: true,
+                },
+            )
+            .await?;
+        assert!(!update(120));
+        assert!(update(0));
+        assert!(!apply_model_ttl(control.clone(), mgr.as_ref(), &ttls, "missing", 60).unwrap());
+        shutdown.trigger();
+        let _ = sync_task.await;
+        host.shutdown().await?;
+        Ok(())
     }
 }

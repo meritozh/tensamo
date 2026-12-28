@@ -10,9 +10,8 @@ mod protocol;
 #[cfg(feature = "qwen4")]
 mod qwen4;
 
-#[cfg(any(feature = "gemma4", feature = "qwen4"))]
-use crate::EngineStartConfig;
 use crate::hub::ResolvedModel;
+use crate::{ModelRuntimeConfig, supervisor::LiveTtls};
 use std::{path::Path, sync::Arc};
 use tensa_server::host::*;
 
@@ -53,8 +52,17 @@ pub struct Adapter {
     pub family: &'static Family,
     pub files: ResolvedModel,
     pub bytes: u64,
-    #[cfg(any(feature = "gemma4", feature = "qwen4"))]
-    pub config: Arc<EngineStartConfig>,
+    pub native_context: u32,
+    pub model_config: ModelRuntimeConfig,
+    pub live_ttls: LiveTtls,
+    pub models_sink: Option<Arc<std::sync::OnceLock<tensa_runtime::ModelManager>>>,
+}
+
+fn acquire_options(ttls: &LiveTtls, id: &str) -> AcquireOptions {
+    AcquireOptions {
+        keep_alive: ttls.read().ok().and_then(|m| m.get(id).copied()),
+        pin: false,
+    }
 }
 
 #[derive(Debug)]
@@ -105,8 +113,13 @@ impl ModelAdapter for Adapter {
             capabilities: vec![self.family.capability],
             estimated_bytes: self.bytes,
             source_path: Some(self.files.model_dir.clone()),
-            default_keep_alive_s: None,
+            default_keep_alive_s: Some(
+                super::supervisor::idle_duration(self.model_config.idle_release_s).as_secs(),
+            ),
         };
+        if let Some(sink) = &self.models_sink {
+            let _ = sink.set(ctx.models.clone());
+        }
         ctx.models
             .register_model(desc, Arc::new(Loader(self.clone(), ctx.backend.clone())));
         let mut reg = AdapterRegistration::default();
@@ -147,3 +160,15 @@ impl<T: Send + Sync + 'static> LoadedModel for Resident<T> {
         self
     }
 }
+
+#[cfg(all(test, feature = "gemma4"))]
+pub(crate) static TEST_CHAT: Family = Family {
+    load: |_, _| {
+        Ok(Box::new(Resident {
+            engine: (),
+            bytes: 1,
+            capability: ModelCapability::Chat,
+        }))
+    },
+    ..gemma4::FAMILY
+};

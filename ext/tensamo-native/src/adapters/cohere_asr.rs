@@ -1,6 +1,6 @@
 use super::*;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Multipart, State},
     http::StatusCode,
     routing::post,
@@ -35,11 +35,12 @@ pub const FAMILY: Family = Family {
             capability: ModelCapability::Asr,
         }))
     },
-    routes: |_, ctx, reg| {
+    routes: |a, ctx, reg| {
         if ctx.mode != RegistrationMode::Additional {
             reg.v1_router = Some(
                 Router::new()
                     .route("/audio/transcriptions", post(transcribe))
+                    .layer(Extension(a.live_ttls.clone()))
                     .with_state(ctx.server_state.clone()),
             );
         }
@@ -69,7 +70,13 @@ fn infer_audio_ext(file_name: Option<&str>, content_type: Option<&str>) -> Optio
         return Some(ext.to_ascii_lowercase());
     }
     match content_type
-        .map(|ct| ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+        .map(|ct| {
+            ct.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })
         .as_deref()
     {
         Some("audio/wav" | "audio/x-wav" | "audio/wave") => Some("wav".into()),
@@ -114,6 +121,7 @@ fn resolve_asr_model_id(
 
 async fn transcribe(
     State(state): State<TensaServerState>,
+    Extension(live_ttls): Extension<LiveTtls>,
     catalog: Catalog,
     mut form: Multipart,
 ) -> Result<Json<Value>, Error> {
@@ -166,7 +174,7 @@ async fn transcribe(
     }
     let lease = state
         .models
-        .acquire(&id, AcquireOptions::default())
+        .acquire(&id, acquire_options(&live_ttls, &id))
         .await
         .map_err(|e| err_response(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable", e))?;
     let result = tokio::task::spawn_blocking(move || {
@@ -194,4 +202,54 @@ async fn transcribe(
     .await
     .map_err(|e| err_response(StatusCode::INTERNAL_SERVER_ERROR, "api_error", e))??;
     Ok(Json(json!({"text":result.text})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn transcribe_route_extracts_live_ttls_extension() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ttls = LiveTtls::default();
+        let adapter = Adapter {
+            id: "CohereLabs/cohere-transcribe-2.0-nano".into(),
+            aliases: vec![],
+            family: &FAMILY,
+            bytes: 1,
+            files: crate::hub::ResolvedModel {
+                model_dir: dir.path().into(),
+                #[cfg(feature = "qwen4")]
+                tokenizer_path: None,
+                #[cfg(feature = "qwen4")]
+                chat_template_path: None,
+            },
+            native_context: 4096,
+            model_config: crate::supervisor::ModelRuntimeConfig {
+                model_id: "CohereLabs/cohere-transcribe-2.0-nano".into(),
+                idle_release_s: 3600,
+                ..Default::default()
+            },
+            live_ttls: ttls,
+            models_sink: None,
+        };
+        let host = TensaHost::builder()
+            .data_dir(dir.path())
+            .register_adapter(adapter)
+            .build()
+            .await?;
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/audio/transcriptions")
+            .header("content-type", "multipart/form-data; boundary=BOUND")
+            .body(Body::from("--BOUND--\r\n"))
+            .unwrap();
+        let resp = host.router().oneshot(req).await?;
+        // 400 proves Extension<LiveTtls> extracted cleanly (missing extension yields 500).
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        host.shutdown().await?;
+        Ok(())
+    }
 }

@@ -5,9 +5,9 @@
 //! registration to the TSX layer.
 
 mod adapters;
+mod hardware;
 mod host;
 mod hub;
-mod hardware;
 mod magpie;
 mod models;
 mod modelscope_proxy;
@@ -18,7 +18,9 @@ use nsh_core::prelude::*;
 pub use hardware::{HardwareProfile, LiveHardwareStatus};
 pub use magpie::MagpieStatus;
 pub use models::LocalModelInfo;
-pub use supervisor::{EngineAvailability, EngineStartConfig, SupervisorSnapshot};
+pub use supervisor::{
+    EngineAvailability, EngineStartConfig, ModelRuntimeConfig, SupervisorSnapshot,
+};
 
 #[native_module("tensamo-native")]
 fn native(registry: &mut Registry) {
@@ -82,6 +84,11 @@ impl Engines {
     /// Starts the selected engine on an ephemeral loopback port with a fresh per-session token.
     pub fn start(config: EngineStartConfig) -> Result<SupervisorSnapshot, String> {
         supervisor::start_engine(config)
+    }
+
+    /// Updates one model's idle TTL live (0 = never). False means unavailable or pinned.
+    pub fn set_model_ttl(model_id: String, idle_release_s: u64) -> Result<bool, String> {
+        supervisor::set_model_ttl(&model_id, idle_release_s)
     }
 
     /// Drains the active engine and marks Magpie provider offline.

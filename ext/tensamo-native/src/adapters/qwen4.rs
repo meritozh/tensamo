@@ -43,7 +43,7 @@ pub const FAMILY: Family = Family {
             .context("Missing Qwen tokenizer")?;
         let tokenizer =
             Qwen4Tokenizer::from_files(tokenizer_path, a.files.chat_template_path.as_deref())?;
-        let (mut options, depth) = settings(&a.config)?;
+        let (mut options, depth) = settings(&a.model_config)?;
         options.tokenizer_path = Some(tokenizer_path.to_owned());
         let model = Qwen4Model::from_dir_on(device, &a.files.model_dir, &options)?;
         let bytes = model.wired_bytes();
@@ -62,7 +62,7 @@ pub const FAMILY: Family = Family {
     routes: chat::register,
 };
 
-fn settings(cfg: &EngineStartConfig) -> anyhow::Result<(ModelLoadOptions, usize)> {
+fn settings(cfg: &ModelRuntimeConfig) -> anyhow::Result<(ModelLoadOptions, usize)> {
     let profile = if cfg.tensa_profile.is_empty() {
         RuntimeProfile::Native
     } else {
@@ -358,7 +358,7 @@ mod tests {
     use super::*;
     #[test]
     fn profile_and_explicit_overrides() {
-        let mut cfg = EngineStartConfig {
+        let mut cfg = ModelRuntimeConfig {
             tensa_profile: "compact".into(),
             tensa_dense_bits: "6".into(),
             tensa_ple_resident: true,

@@ -1,6 +1,6 @@
 //! One loopback listener and one model manager for the lifetime of a session.
 use crate::{
-    EngineStartConfig,
+    EngineStartConfig, ModelRuntimeConfig,
     adapters::{self, Adapter},
     hub, models, supervisor,
 };
@@ -50,8 +50,37 @@ fn chat_aliases(id: &str, names: &mut HashSet<String>) -> Vec<String> {
     aliases
 }
 
+pub(crate) fn resolve_model_config(cfg: &EngineStartConfig, id: &str) -> ModelRuntimeConfig {
+    if let Some(mc) = cfg.model_configs.iter().find(|mc| mc.model_id == id) {
+        return mc.clone();
+    }
+    if id != cfg.model_id.trim() {
+        return ModelRuntimeConfig {
+            model_id: id.into(),
+            idle_release_s: cfg.idle_release_s,
+            max_concurrency: 1,
+            ..Default::default()
+        };
+    }
+    ModelRuntimeConfig {
+        model_id: id.into(),
+        max_context: cfg.max_context,
+        effective_context: cfg.effective_context,
+        idle_release_s: cfg.idle_release_s,
+        no_vision: cfg.no_vision,
+        max_concurrency: cfg.max_concurrency,
+        tensa_profile: cfg.tensa_profile.clone(),
+        tensa_mtp: cfg.tensa_mtp,
+        tensa_mtp_depth: cfg.tensa_mtp_depth,
+        tensa_dense_bits: cfg.tensa_dense_bits.clone(),
+        tensa_ple_resident: cfg.tensa_ple_resident,
+    }
+}
+
 async fn checkpoints(
-    cfg: &Arc<EngineStartConfig>,
+    cfg: &EngineStartConfig,
+    live_ttls: &supervisor::LiveTtls,
+    models_sink: &Arc<std::sync::OnceLock<tensa_runtime::ModelManager>>,
     hub: &hub::HubConfig,
     data: &Path,
 ) -> Result<(Vec<Adapter>, Vec<tempfile::TempDir>)> {
@@ -109,12 +138,14 @@ async fn checkpoints(
         .await;
         match resolve {
             Ok(files) => entries.push(Adapter {
+                model_config: resolve_model_config(cfg, &id),
+                native_context: info.native_context,
+                live_ttls: live_ttls.clone(),
+                models_sink: Some(models_sink.clone()),
                 id,
                 files,
                 family,
                 bytes: info.size_bytes as u64,
-                #[cfg(any(feature = "gemma4", feature = "qwen4"))]
-                config: cfg.clone(),
                 aliases: vec![],
             }),
             Err(e) if id != primary => tracing::warn!("Skipping {id}: {e:#}"),
@@ -193,9 +224,9 @@ fn app_router(host: &TensaHost, token: String) -> Router {
                 .contains(&tensa_runtime::ModelCapability::Chat)
         })
         .count();
-    if chats > 1 {
+    if chats >= 1 {
         router = router.layer(middleware::from_fn(multi_metrics));
-    } else if chats == 0 {
+    } else {
         router = router.route(
             "/metrics",
             get(|| async {
@@ -230,16 +261,22 @@ pub async fn run(
     })
     .await
     .context("initializing Tensa data dir")??;
-    let cfg = Arc::new(cfg);
+    let live_ttls = supervisor::LiveTtls::default();
+    let models_sink = Arc::new(std::sync::OnceLock::new());
     let (entries, _views) = tokio::select! {
         _=shutdown.wait()=>return Ok(()),
-        result=checkpoints(&cfg,&hub,&data)=>result?,
+        result=checkpoints(&cfg,&live_ttls,&models_sink,&hub,&data)=>result?,
     };
-    let ttl = if cfg.idle_release_s == 0 {
-        Duration::MAX
-    } else {
-        Duration::from_secs(cfg.idle_release_s.into())
-    };
+    let ttl = supervisor::idle_duration(cfg.idle_release_s);
+    {
+        let mut ttls = live_ttls.write().unwrap();
+        for entry in &entries {
+            ttls.insert(
+                entry.id.clone(),
+                supervisor::idle_duration(entry.model_config.idle_release_s),
+            );
+        }
+    }
     let mut builder = TensaHost::builder()
         .data_dir(data)
         .shutdown_signal(shutdown.clone())
@@ -259,9 +296,16 @@ pub async fn run(
         builder = builder.register_adapter(entry);
     }
     let host = builder.build().await.context("Starting embedded Tensa")?;
+    let models_mgr = models_sink.get().cloned();
+    let ttl_sync = supervisor::spawn_ttl_sync_task(
+        host.control(),
+        models_mgr.clone(),
+        live_ttls.clone(),
+        shutdown.clone(),
+    );
     let router = app_router(&host, token);
     let summary = ids.join(", ");
-    supervisor::ready(gen_id, ids);
+    supervisor::ready(gen_id, ids, host.control(), models_mgr, live_ttls);
     let result = tensa_server::serve_listener_with_shutdown(
         listener,
         router,
@@ -272,6 +316,7 @@ pub async fn run(
     )
     .await;
     shutdown.trigger();
+    let _ = ttl_sync.await;
     // The HTTP server bounds its drain. A detached blocking load or decode can
     // outlive that deadline. Keep the session until all leases have returned.
     let control = host.control();
@@ -345,9 +390,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn model_config_isolated_from_legacy_primary_and_other_entries() {
+        let explicit = ModelRuntimeConfig {
+            model_id: "second".into(),
+            max_context: 4096,
+            ..Default::default()
+        };
+        let mut cfg = EngineStartConfig {
+            model_id: " first ".into(),
+            max_context: 8192,
+            effective_context: 7900,
+            idle_release_s: 5_000_000_000,
+            no_vision: true,
+            max_concurrency: 4,
+            tensa_profile: "compact".into(),
+            tensa_dense_bits: "6".into(),
+            tensa_mtp: true,
+            tensa_mtp_depth: 2,
+            tensa_ple_resident: true,
+            model_configs: vec![explicit.clone()],
+            ..Default::default()
+        };
+        let legacy = resolve_model_config(&cfg, "first");
+        assert_eq!(legacy.max_context, 8192);
+        assert!(legacy.tensa_mtp && legacy.no_vision);
+        assert_eq!(resolve_model_config(&cfg, "second"), explicit);
+        assert_eq!(
+            resolve_model_config(&cfg, "third"),
+            ModelRuntimeConfig {
+                model_id: "third".into(),
+                idle_release_s: 5_000_000_000,
+                max_concurrency: 1,
+                ..Default::default()
+            }
+        );
+        cfg.model_configs.push(ModelRuntimeConfig {
+            model_id: "first".into(),
+            ..Default::default()
+        });
+        assert_eq!(resolve_model_config(&cfg, "first"), cfg.model_configs[1]);
+    }
+
     #[tokio::test]
-    async fn registers_enabled_adapters_and_serves_metrics_without_chat() -> Result<()> {
-        for with_chat in [false, true] {
+    async fn registers_adapters_and_serves_zero_single_and_multi_chat_metrics() -> Result<()> {
+        for chat_limit in [0, 1, usize::MAX] {
+            let mut chats = 0;
+            let live_ttls = supervisor::LiveTtls::default();
+            let ttl = if chat_limit == 1 { 604_800 } else { 0 };
             let data = tempfile::tempdir()?;
             let mut entries = Vec::new();
             for family in adapters::enabled_adapters() {
@@ -363,12 +453,21 @@ mod tests {
                         #[cfg(feature = "qwen4")]
                         chat_template_path: None,
                     },
-                    #[cfg(any(feature = "gemma4", feature = "qwen4"))]
-                    config: Arc::new(EngineStartConfig::default()),
+                    native_context: 8192,
+                    live_ttls: live_ttls.clone(),
+                    models_sink: None,
+                    model_config: ModelRuntimeConfig {
+                        idle_release_s: ttl,
+                        ..Default::default()
+                    },
                 };
-                if with_chat || !adapter.is_chat() {
-                    entries.push(adapter);
+                if adapter.is_chat() {
+                    if chats == chat_limit {
+                        continue;
+                    }
+                    chats += 1;
                 }
+                entries.push(adapter);
             }
             assign_aliases(&mut entries);
             let mut builder = TensaHost::builder().data_dir(data.path());
@@ -399,19 +498,33 @@ mod tests {
             let bytes = axum::body::to_bytes(response.into_body(), 65536).await?;
             let samples = std::str::from_utf8(&bytes)?;
             for m in host.control().models() {
+                assert_eq!(
+                    m.descriptor.default_keep_alive_s,
+                    Some(if ttl == 0 { u64::MAX } else { 604_800 })
+                );
                 if m.descriptor
                     .capabilities
                     .contains(&tensa_runtime::ModelCapability::Chat)
                 {
+                    let family = &m.descriptor.family;
+                    let labels = format!(r#"{{model="{}",family="{family}"}}"#, m.descriptor.id);
+                    for key in ["requests_total", "in_flight_requests", "active_gpu_bytes"] {
+                        assert!(
+                            samples.contains(&format!("{family}_{key}{labels} ")),
+                            "{samples}"
+                        );
+                        assert!(
+                            samples.contains(&format!("tensa_{family}_{key} ")),
+                            "{samples}"
+                        );
+                    }
                     for key in [
-                        "requests_total",
-                        "in_flight_requests",
                         "decode_tok_per_sec",
+                        "live_decode_tok_per_sec",
                         "last_ttft_seconds",
-                        "active_gpu_bytes",
                     ] {
                         assert!(
-                            samples.contains(&format!("tensa_{}_{key}", m.descriptor.family)),
+                            samples.contains(&format!("tensa_{family}_{key}{labels} ")),
                             "{samples}"
                         );
                     }
@@ -420,7 +533,7 @@ mod tests {
             let health = app.oneshot(request("/health")).await?;
             let body = axum::body::to_bytes(health.into_body(), 65536).await?;
             let json: serde_json::Value = serde_json::from_slice(&body)?;
-            if with_chat && cfg!(feature = "qwen4") {
+            if chat_limit == usize::MAX && cfg!(feature = "qwen4") {
                 let names = json["models"].as_array().unwrap();
                 for alias in [
                     "qwen4",

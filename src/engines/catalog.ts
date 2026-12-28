@@ -578,3 +578,41 @@ export function mergeLocalAndCatalog(
   }
   return out;
 }
+
+export interface ModelCapabilities {
+  isChat: boolean;
+  isAsr: boolean;
+  isQwen4: boolean;
+  isGemma4: boolean;
+  supportsContext: boolean;
+  supportsConcurrency: boolean;
+  supportsVisionToggle: boolean;
+  supportsQwenKnobs: boolean;
+  supportsMtp: boolean;
+  supportsPleResident: boolean;
+  supportsChatBench: boolean;
+  supportsAsrBench: boolean;
+  supportsAutoTune: boolean;
+  supportsTestPrompt: boolean;
+}
+
+export function getModelCapabilities(model: ModelDescriptor): ModelCapabilities {
+  const isChat = modelCapability(model) === "chat";
+  const isAsr = isAsrModel(model);
+  const arch = model.architecture.toLowerCase();
+  const isQwen4 = arch.includes("qwen4");
+  const isGemma4 = arch.includes("gemma4");
+  return {
+    isChat, isAsr, isQwen4, isGemma4,
+    supportsContext: isChat,
+    supportsConcurrency: isChat && !isGemma4,
+    supportsVisionToggle: isChat && model.hasVision,
+    supportsQwenKnobs: isChat && isQwen4,
+    supportsMtp: isChat && (isQwen4 || model.hasMtp),
+    supportsPleResident: isChat && isQwen4 && model.hasPle,
+    supportsChatBench: isChat,
+    supportsAsrBench: isAsr,
+    supportsAutoTune: isChat && isQwen4,
+    supportsTestPrompt: isChat || isAsr,
+  };
+}

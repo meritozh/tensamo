@@ -19,10 +19,15 @@ import {
   type LiveHardwareStatus,
   type LocalModelInfo,
   type MagpieStatus,
+  type ModelRuntimeConfig,
   type SupervisorSnapshot,
 } from "tensamo-native";
+
+export type { ModelRuntimeConfig };
 import {
   CURATED_MODELS,
+  getModelCapabilities,
+  createCustomModelDescriptor,
   isAsrModel,
   mergeLocalAndCatalog,
   normalizeCustomModelId,
@@ -30,6 +35,7 @@ import {
 } from "../engines/catalog";
 import {
   buildAutoTuneCandidates,
+  estimateMemory,
   defaultTuningForHardware,
   recommendForHardware,
   runHttpBenchmark,
@@ -39,13 +45,7 @@ import {
   type TuningConfig,
   type WorkloadGoal,
 } from "../engines/advisor";
-import {
-  localeSetting,
-  resolvedLocale,
-  setLocaleSetting,
-  t,
-  type LocaleSetting,
-} from "../i18n";
+import { localeSetting, resolvedLocale, setLocaleSetting, t, type LocaleSetting } from "../i18n";
 import { animateLayout } from "../ui/motion";
 
 export type ScreenId = "main" | "settings" | "logs";
@@ -66,15 +66,35 @@ export interface LoadedModelStatus {
   state: "ready" | "loading" | "unloaded";
   allocatedBytes: number;
   activeLeases: number;
+  pinned: boolean;
+  keepAliveS: number | null;
   ttlRemainingSeconds: number | null;
 }
 
-export interface LiveMetrics {
+export interface ModelTtlConfig {
+  autoUnload: boolean;
+  ttlSeconds: number;
+}
+export interface ModelConfig {
+  goal: WorkloadGoal;
+  tuning: TuningConfig;
+  ttl: ModelTtlConfig;
+}
+export const TTL_PRESET_SECONDS = [60, 300, 900, 3600, 21600, 86400, 604800];
+export const MAX_TTL_SECONDS = 31_536_000;
+export type WorkspaceTab = "speed" | "config" | "bench";
+
+export interface DaemonMemoryMetrics {
   memoryUsedBytes: number;
   memoryBudgetBytes: number;
   released: boolean;
   restoring: boolean;
-  ttlRemainingSeconds: number | null;
+  totalActiveRequests: number;
+}
+
+export interface ModelMetrics {
+  lastLatencyMs: number;
+  lastCompletedCount: number;
   activeRequests: number;
   queuedRequests: number;
   completedRequests: number;
@@ -91,10 +111,13 @@ export interface BenchmarkState {
   step: number;
   total: number;
   currentLabel: string;
-  results: BenchmarkMeasurement[];
-  error: string;
+  activeModelId: string | null;
+  resultsByModel: Record<string, BenchmarkMeasurement[]>;
+  errorByModel: Record<string, string>;
 }
 
+export const STORAGE_KEY_V2 = "tensamo.settings.v2";
+export const BENCH_KEY_V2 = "tensamo.benchmarks.v2";
 const STORAGE_KEY = "tensamo.settings.v1";
 const BENCH_KEY = "tensamo.benchmarks.v1";
 
@@ -136,12 +159,16 @@ const DEFAULT_MAGPIE: MagpieStatus = {
   lastError: "",
 };
 
-const EMPTY_METRICS: LiveMetrics = {
+const EMPTY_MEMORY: DaemonMemoryMetrics = {
   memoryUsedBytes: 0,
   memoryBudgetBytes: 0,
   released: false,
   restoring: false,
-  ttlRemainingSeconds: null,
+  totalActiveRequests: 0,
+};
+const EMPTY_METRICS: ModelMetrics = {
+  lastLatencyMs: 0,
+  lastCompletedCount: 0,
   activeRequests: 0,
   queuedRequests: 0,
   completedRequests: 0,
@@ -171,19 +198,18 @@ let cachedLocalModels: LocalModelInfo[] = [];
 const autoStartSig = signal<boolean>(true);
 const magpieAutoSyncSig = signal<boolean>(true);
 const selectedModelIdSig = signal<string>(CURATED_MODELS[0].id);
-const goalSig = signal<WorkloadGoal>("solo");
-const tuningSig = signal<TuningConfig>(
-  defaultTuningForHardware(DEFAULT_HW, CURATED_MODELS[0], "solo"),
-);
+const workspaceTabSig = signal<WorkspaceTab>("speed");
+const modelConfigsSig = signal<Record<string, ModelConfig>>({});
+const memoryBudgetGibSig = signal(0);
+const defaultTtlSig = signal<ModelTtlConfig>({ autoUnload: true, ttlSeconds: 600 });
 const lazyLoadSig = signal<boolean>(true);
-const autoUnloadSig = signal<boolean>(true);
-const ttlSecondsSig = signal<number>(600);
+const dirtyModelIdsSig = signal<string[]>([]);
 const offlineSig = signal<boolean>(false);
 const downloadSourceSig = signal<DownloadSource>("modelscope");
 const customMirrorUrlSig = signal<string>("https://hf-mirror.com");
 const themeSig = signal<ThemeSetting>("system");
 const launchAtLoginSig = signal<boolean>(false);
-const settingsDirtySig = signal<boolean>(false);
+const globalSettingsDirtySig = signal<boolean>(false);
 
 // Runtime & telemetry
 const supervisorSig = signal<SupervisorSnapshot>({
@@ -203,7 +229,8 @@ const supervisorSig = signal<SupervisorSnapshot>({
   magpieError: "",
 });
 const runtimeModelsSig = signal<LoadedModelStatus[]>([]);
-const metricsSig = signal<LiveMetrics>(EMPTY_METRICS);
+const daemonMemorySig = signal<DaemonMemoryMetrics>(EMPTY_MEMORY);
+const modelMetricsMapSig = signal<Record<string, ModelMetrics>>({});
 const logsSig = signal<string[]>([]);
 const noticeSig = signal<string>("");
 const benchSig = signal<BenchmarkState>({
@@ -211,8 +238,9 @@ const benchSig = signal<BenchmarkState>({
   step: 0,
   total: 0,
   currentLabel: "",
-  results: [],
-  error: "",
+  activeModelId: null,
+  resultsByModel: {},
+  errorByModel: {},
 });
 const nowTickSig = signal<number>(Date.now());
 const appVersionSig = signal<string>(detectAppVersion());
@@ -236,10 +264,7 @@ let initialized = false;
 let hasLoadedPersisted = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
-let lastCompletedCount = 0;
-let lastActivityAtMs = Date.now();
-let lastObservedDecodeTps = 0;
-let lastObservedTtftMs = 0;
+let generation = 0;
 let lastLoadError = "";
 
 // --- Exported read accessors ---
@@ -261,23 +286,34 @@ export const activeEngine = () => "tensa" as const;
 export const autoStartEnabled = () => autoStartSig();
 export const magpieAutoSync = () => magpieAutoSyncSig();
 export const selectedModelId = () => selectedModelIdSig();
-export const workloadGoal = () => goalSig();
-export const activeTuning = () => tuningSig();
+export const workspaceTab = () => workspaceTabSig();
+export const setWorkspaceTab = (tab: WorkspaceTab) => workspaceTabSig.set(tab);
+export const globalMemoryBudgetGib = () => memoryBudgetGibSig();
+export const globalSettingsDirty = () => globalSettingsDirtySig();
+export const isSelectedModelDirty = () => dirtyModelIdsSig().includes(selectedModel().id);
+export const workloadGoal = () => selectedModelConfig().goal;
+export const activeTuning = () => selectedModelConfig().tuning;
 export const lazyLoadEnabled = () => lazyLoadSig();
-export const autoUnloadEnabled = () => autoUnloadSig();
-export const ttlSeconds = () => ttlSecondsSig();
-export const effectiveTtlSeconds = computed<number>(() =>
-  autoUnloadSig() ? Math.max(1, ttlSecondsSig()) : 0,
-);
+export const autoUnloadEnabled = () => selectedModelConfig().ttl.autoUnload;
+export const ttlSeconds = () => selectedModelConfig().ttl.ttlSeconds;
+export const effectiveTtlSeconds = () => effectiveModelTtlSeconds(selectedModel().id);
 export const offlineMode = () => offlineSig();
 export const downloadSource = () => downloadSourceSig();
 export const customMirrorUrl = () => customMirrorUrlSig();
 export const themeSetting = () => themeSig();
 export const launchAtLogin = () => launchAtLoginSig();
-export const settingsDirty = () => settingsDirtySig();
+export const settingsDirty = () => globalSettingsDirtySig() || dirtyModelIdsSig().length > 0;
 
 export const supervisor = () => supervisorSig();
-export const liveMetrics = () => metricsSig();
+export const daemonMemory = () => daemonMemorySig();
+export const selectedModelMetrics = () => modelMetricsMapSig()[selectedModel().id] ?? EMPTY_METRICS;
+export type LiveMetrics = ModelMetrics &
+  DaemonMemoryMetrics & { ttlRemainingSeconds: number | null };
+export const liveMetrics = (): LiveMetrics => ({
+  ...daemonMemory(),
+  ...selectedModelMetrics(),
+  ttlRemainingSeconds: selectedModelRuntimeState()?.ttlRemainingSeconds ?? null,
+});
 export const engineLogs = () => logsSig();
 export const noticeText = () => noticeSig();
 export const benchmarkState = () => benchSig();
@@ -311,25 +347,27 @@ export const selectedModel = computed<ModelDescriptor>(() => {
   return list.find((m) => m.id === id) ?? list[0] ?? CURATED_MODELS[0];
 });
 
+export const selectedModelConfig = computed(() => getModelConfig(selectedModel().id));
+
 export const selectedModelRuntimeState = computed<LoadedModelStatus | null>(() => {
   const id = selectedModel().id;
   return runtimeModelsSig().find((m) => m.id === id) ?? null;
 });
 
 export const recommendation = computed<RecommendationReport>(() =>
-  recommendForHardware(hardwareSig(), selectedModel(), goalSig(), tuningSig()),
+  recommendForHardware(hardwareSig(), selectedModel(), workloadGoal(), activeTuning()),
 );
 
 export const derivedPhase = computed<DerivedPhase>(() => {
   const sup = supervisorSig();
-  const m = metricsSig();
+  const m = daemonMemory();
   if (sup.phase === "stopped") return "stopped";
   if (sup.phase === "loading") return "loading";
   if (sup.phase === "stopping") return "stopping";
   if (sup.phase === "error") return "error";
   if (m.restoring) return "restoring";
   if (m.released) return "released";
-  if (m.activeRequests > 0) return "generating";
+  if (m.totalActiveRequests > 0) return "generating";
   return "ready";
 });
 
@@ -342,12 +380,41 @@ export const isServerRunning = computed<boolean>(() => {
 export const magpieModelSlug = computed<string>(() => `tensamo/${selectedModel().id}`);
 
 export const currentModelBenchmarks = computed<BenchmarkMeasurement[]>(() => {
-  const id = selectedModelIdSig();
-  return benchSig()
-    .results.filter((r) => r.modelId === id)
+  return (benchSig().resultsByModel[selectedModel().id] ?? [])
     .slice()
     .sort((a, b) => b.score - a.score);
 });
+export const currentModelBenchError = () => benchSig().errorByModel[selectedModel().id] ?? "";
+
+function normalizeTtl(ttl: ModelTtlConfig): ModelTtlConfig {
+  const seconds = Number.isFinite(ttl.ttlSeconds) ? Math.floor(ttl.ttlSeconds) : 600;
+  return {
+    autoUnload: ttl.autoUnload,
+    ttlSeconds: Math.min(MAX_TTL_SECONDS, Math.max(1, seconds)),
+  };
+}
+
+function descriptor(id: string) {
+  return modelsSig().find((m) => m.id === id) ?? createCustomModelDescriptor(id);
+}
+
+export function getModelConfig(id: string): ModelConfig {
+  const saved = modelConfigsSig()[id];
+  const goal = saved?.goal ?? "solo";
+  const model = descriptor(id);
+  const tuning = {
+    ...defaultTuningForHardware(hardwareSig(), model, goal),
+    ...saved?.tuning,
+    memoryBudgetGib: memoryBudgetGibSig(),
+  };
+  tuning.maxContext = Math.max(0, Math.min(model.maxContext, tuning.maxContext));
+  return { goal, tuning, ttl: normalizeTtl(saved?.ttl ?? defaultTtlSig()) };
+}
+
+export function effectiveModelTtlSeconds(id: string) {
+  const ttl = getModelConfig(id).ttl;
+  return ttl.autoUnload ? ttl.ttlSeconds : 0;
+}
 
 export function showNotice(msg: string) {
   noticeSig.set(msg);
@@ -428,7 +495,6 @@ export function refreshHardwareAndModels() {
       const preferredLocal = merged.find((m) => m.isLocal && m.supportedEngines.includes("tensa"));
       if (preferredLocal) {
         selectedModelIdSig.set(preferredLocal.id);
-        tuningSig.set(defaultTuningForHardware(hardwareSig(), preferredLocal, goalSig()));
       } else if (!merged.some((m) => m.id === selectedModelIdSig())) {
         const preferred = merged.find((m) => m.id.includes("Qwen4")) ?? merged[0];
         if (preferred) selectedModelIdSig.set(preferred.id);
@@ -449,7 +515,9 @@ export function refreshHardwareAndModels() {
 async function loadPersistedState() {
   let needsPersistMigration = false;
   try {
-    const raw = await Storage.getItem(STORAGE_KEY);
+    const current = await Storage.getItem(STORAGE_KEY_V2);
+    const raw = current ?? (await Storage.getItem(STORAGE_KEY));
+    needsPersistMigration = !current && !!raw;
     if (raw) {
       const saved = JSON.parse(raw) as Partial<{
         autoStart: boolean;
@@ -458,7 +526,9 @@ async function loadPersistedState() {
         customModels: string[];
         goal: WorkloadGoal;
         tuning: TuningConfig;
-        tuningSchemaVersion: number;
+        defaultTtl: ModelTtlConfig;
+        memoryBudgetGib: number;
+        modelConfigs: Record<string, ModelConfig>;
         lazyLoad: boolean;
         autoUnload: boolean;
         ttlSeconds: number;
@@ -486,48 +556,29 @@ async function loadPersistedState() {
       if (saved.modelId && modelsSig().some((m) => m.id === saved.modelId)) {
         selectedModelIdSig.set(saved.modelId);
       }
-      if (saved.goal) goalSig.set(saved.goal);
-      if (saved.tuning) {
-        const defaults = defaultTuningForHardware(hardwareSig(), selectedModel(), goalSig());
-        tuningSig.set({
-          maxContext: saved.tuning.maxContext ?? defaults.maxContext,
-          noVision: saved.tuning.noVision ?? defaults.noVision,
-          maxConcurrency: saved.tuning.maxConcurrency ?? defaults.maxConcurrency,
-          memoryBudgetGib: saved.tuning.memoryBudgetGib ?? defaults.memoryBudgetGib,
-          tensaProfile: saved.tuning.tensaProfile ?? defaults.tensaProfile,
-          tensaMtp: saved.tuning.tensaMtp ?? defaults.tensaMtp,
-          tensaMtpDepth: saved.tuning.tensaMtpDepth ?? defaults.tensaMtpDepth,
-          tensaDenseBits: saved.tuning.tensaDenseBits ?? defaults.tensaDenseBits,
-          tensaPleResident: saved.tuning.tensaPleResident ?? defaults.tensaPleResident,
-        });
-      }
-      if ((saved.tuningSchemaVersion ?? 1) < 3 && hardwareSig().totalMemoryBytes / 1e9 < 64) {
-        const cur = tuningSig();
-        const patch: Partial<TuningConfig> = {};
-        if (cur.tensaPleResident) {
-          patch.tensaPleResident = false;
-        }
-        if (selectedModel().hasPle && cur.tensaProfile !== "compact") {
-          patch.tensaProfile = "compact";
-          patch.tensaDenseBits = "4";
-          patch.tensaPleResident = false;
-        }
-        if (Object.keys(patch).length > 0) {
-          tuningSig.update((prev) => ({ ...prev, ...patch }));
-          needsPersistMigration = true;
-        }
-      }
       if (typeof saved.lazyLoad === "boolean") lazyLoadSig.set(saved.lazyLoad);
-      if (typeof saved.autoUnload === "boolean") autoUnloadSig.set(saved.autoUnload);
-      if (typeof saved.ttlSeconds === "number" && saved.ttlSeconds >= 1) {
-        ttlSecondsSig.set(Math.floor(saved.ttlSeconds));
-      } else if (typeof saved.idleMinutes === "number") {
-        if (saved.idleMinutes <= 0) {
-          autoUnloadSig.set(false);
-        } else {
-          autoUnloadSig.set(true);
-          ttlSecondsSig.set(Math.floor(saved.idleMinutes * 60));
-        }
+      memoryBudgetGibSig.set(saved.memoryBudgetGib ?? saved.tuning?.memoryBudgetGib ?? 0);
+      defaultTtlSig.set(
+        normalizeTtl(
+          saved.defaultTtl ?? {
+            autoUnload:
+              saved.autoUnload ?? (saved.idleMinutes === undefined || saved.idleMinutes > 0),
+            ttlSeconds: saved.ttlSeconds ?? ((saved.idleMinutes ?? 10) * 60 || 600),
+          },
+        ),
+      );
+      if (current) {
+        modelConfigsSig.set(saved.modelConfigs ?? {});
+      } else if (saved.modelId) {
+        const goal = saved.goal ?? "solo";
+        const tuning = defaultTuningForHardware(hardware(), descriptor(saved.modelId), goal);
+        modelConfigsSig.set({
+          [saved.modelId]: {
+            goal,
+            tuning: { ...tuning, ...saved.tuning },
+            ttl: defaultTtlSig(),
+          },
+        });
       }
       if (typeof saved.offline === "boolean") offlineSig.set(saved.offline);
       if (
@@ -554,15 +605,15 @@ async function loadPersistedState() {
   }
 
   try {
-    const rawBench = await Storage.getItem(BENCH_KEY);
+    const current = await Storage.getItem(BENCH_KEY_V2);
+    const rawBench = current ?? (await Storage.getItem(BENCH_KEY));
     if (rawBench) {
-      const list = JSON.parse(rawBench) as BenchmarkMeasurement[];
-      if (Array.isArray(list)) {
-        benchSig.update((b) => ({
-          ...b,
-          results: list.filter((r) => r.engine === "tensa"),
-        }));
-      }
+      const saved = JSON.parse(rawBench) as
+        | BenchmarkMeasurement[]
+        | BenchmarkState["resultsByModel"];
+      const grouped = groupBenchmarks(Array.isArray(saved) ? saved : Object.values(saved).flat());
+      benchSig.update((b) => ({ ...b, resultsByModel: grouped }));
+      if (!current) persistBenchmarks(grouped);
     }
   } catch {}
 
@@ -583,23 +634,31 @@ function persistSettings() {
     magpieAutoSync: magpieAutoSyncSig(),
     modelId: selectedModelIdSig(),
     customModels: customModelIdsSig(),
-    goal: goalSig(),
-    tuning: tuningSig(),
-    tuningSchemaVersion: 4,
+    memoryBudgetGib: memoryBudgetGibSig(),
+    defaultTtl: defaultTtlSig(),
+    modelConfigs: modelConfigsSig(),
     lazyLoad: lazyLoadSig(),
-    autoUnload: autoUnloadSig(),
-    ttlSeconds: ttlSecondsSig(),
     offline: offlineSig(),
     downloadSource: downloadSourceSig(),
     customMirrorUrl: customMirrorUrlSig(),
     theme: themeSig(),
     locale: localeSetting(),
   };
-  void Storage.setItem(STORAGE_KEY, JSON.stringify(payload)).catch(() => {});
+  void Storage.setItem(STORAGE_KEY_V2, JSON.stringify(payload)).catch(() => {});
 }
 
-function persistBenchmarks(results: BenchmarkMeasurement[]) {
-  void Storage.setItem(BENCH_KEY, JSON.stringify(results.slice(0, 30))).catch(() => {});
+export function groupBenchmarks(rows: BenchmarkMeasurement[]): BenchmarkState["resultsByModel"] {
+  const grouped: BenchmarkState["resultsByModel"] = {};
+  for (const row of rows) {
+    if (row.engine !== "tensa" || !row.modelId) continue;
+    const list = (grouped[row.modelId] ??= []);
+    if (list.length < 12) list.push(row);
+  }
+  return grouped;
+}
+
+function persistBenchmarks(results: BenchmarkState["resultsByModel"]) {
+  void Storage.setItem(BENCH_KEY_V2, JSON.stringify(results)).catch(() => {});
 }
 
 // --- Settings mutators ---
@@ -610,17 +669,21 @@ export function setAutoStartEnabled(enabled: boolean) {
 
 export function setMagpieAutoSync(enabled: boolean) {
   magpieAutoSyncSig.set(enabled);
-  if (isServerRunning()) settingsDirtySig.set(true);
+  if (isServerRunning()) globalSettingsDirtySig.set(true);
   persistSettings();
 }
 
 export function selectModel(modelId: string) {
   selectedModelIdSig.set(modelId);
   const m = selectedModel();
-  tuningSig.set(defaultTuningForHardware(hardwareSig(), m, goalSig()));
   persistSettings();
   // In multi-model daemon mode, switching between already-registered local models does NOT restart the daemon.
-  if (isServerRunning() && m.supportedEngines.includes("tensa") && !supervisorSig().registeredModels.includes(modelId) && m.isLocal) {
+  if (
+    isServerRunning() &&
+    m.supportedEngines.includes("tensa") &&
+    !supervisorSig().registeredModels.includes(modelId) &&
+    m.isLocal
+  ) {
     void restartServer();
   }
 }
@@ -642,7 +705,6 @@ export function useCustomModel(rawInput: string, startImmediately = false): bool
   selectedModelIdSig.set(id);
 
   const m = selectedModel();
-  tuningSig.set(defaultTuningForHardware(hardwareSig(), m, goalSig()));
 
   if (!m.isLocal && offlineSig()) {
     offlineSig.set(false);
@@ -667,74 +729,87 @@ export function useCustomModel(rawInput: string, startImmediately = false): bool
   return true;
 }
 
-export function setWorkloadGoal(goal: WorkloadGoal) {
-  goalSig.set(goal);
-  tuningSig.set(defaultTuningForHardware(hardwareSig(), selectedModel(), goal));
-  if (isServerRunning()) settingsDirtySig.set(true);
+function markDirty(id: string) {
+  dirtyModelIdsSig.update((ids) => (ids.includes(id) ? ids : [...ids, id]));
+}
+
+function saveConfig(id: string, config: ModelConfig, loadTime = true) {
+  modelConfigsSig.update((all) => ({ ...all, [id]: config }));
+  if (loadTime && isServerRunning() && supervisor().registeredModels.includes(id)) markDirty(id);
   persistSettings();
 }
 
-export function updateTuning(patch: Partial<TuningConfig>) {
-  if (patch.tensaMtp !== undefined && patch.tensaMtp !== tuningSig().tensaMtp) {
-    animateLayout();
-  }
-  tuningSig.update((cur) => ({ ...cur, ...patch }));
-  if (isServerRunning()) settingsDirtySig.set(true);
-  persistSettings();
+export function setModelGoal(id: string, goal: WorkloadGoal) {
+  const tuning = defaultTuningForHardware(hardware(), descriptor(id), goal);
+  tuning.memoryBudgetGib = globalMemoryBudgetGib();
+  saveConfig(id, { ...getModelConfig(id), goal, tuning });
 }
+export const setWorkloadGoal = (goal: WorkloadGoal) => setModelGoal(selectedModel().id, goal);
+
+export function updateModelTuning(id: string, patch: Partial<TuningConfig>) {
+  const config = getModelConfig(id);
+  if (patch.tensaMtp !== undefined && patch.tensaMtp !== config.tuning.tensaMtp) animateLayout();
+  const tuning = { ...config.tuning, ...patch, memoryBudgetGib: globalMemoryBudgetGib() };
+  saveConfig(id, { ...config, tuning });
+}
+export const updateTuning = (patch: Partial<TuningConfig>) =>
+  updateModelTuning(selectedModel().id, patch);
 
 export function applyRecommendedConfig() {
-  const rec = recommendation();
-  tuningSig.set({ ...rec.tensa.tuning });
-  persistSettings();
+  updateTuning(recommendation().tensa.tuning);
   showNotice(t("noticeAppliedRec"));
-  if (isServerRunning()) {
-    void restartServer();
-  }
 }
 
 export function applyBestMeasuredConfig() {
   const best = currentModelBenchmarks()[0];
-  if (!best) return;
-  tuningSig.set({ ...best.tuning });
-  persistSettings();
+  if (!best || !getModelCapabilities(selectedModel()).isChat) return;
+  updateTuning(best.tuning);
   showNotice(t("noticeAppliedBest", { decode: best.decodeTps.toFixed(1) }));
-  if (isServerRunning()) {
-    void restartServer();
-  }
+}
+
+export function setGlobalMemoryBudgetGib(value: number) {
+  if (!Number.isFinite(value) || value < 0 || value === globalMemoryBudgetGib()) return;
+  memoryBudgetGibSig.set(value);
+  modelConfigsSig.update((configs) =>
+    Object.fromEntries(
+      Object.entries(configs).map(([id, config]) => [
+        id,
+        { ...config, tuning: { ...config.tuning, memoryBudgetGib: value } },
+      ]),
+    ),
+  );
+  if (isServerRunning()) globalSettingsDirtySig.set(true);
+  persistSettings();
 }
 
 export function setLazyLoadEnabled(enabled: boolean) {
   lazyLoadSig.set(enabled);
-  if (isServerRunning()) settingsDirtySig.set(true);
+  if (isServerRunning()) globalSettingsDirtySig.set(true);
   persistSettings();
 }
 
-export function setAutoUnloadEnabled(enabled: boolean) {
-  if (autoUnloadSig() !== enabled) {
-    animateLayout();
-  }
-  autoUnloadSig.set(enabled);
-  if (isServerRunning()) {
-    settingsDirtySig.set(true);
-  }
-  persistSettings();
+export async function setModelTtl(id: string, ttl: ModelTtlConfig) {
+  saveConfig(id, { ...getModelConfig(id), ttl: normalizeTtl(ttl) }, false);
+  if (!isServerRunning() || !supervisor().registeredModels.includes(id)) return;
+  const seconds = effectiveModelTtlSeconds(id);
+  const epoch = generation;
+  let applied = false;
+  try {
+    applied = Engines.setModelTtl(id, seconds);
+  } catch {}
+  if (epoch !== generation || effectiveModelTtlSeconds(id) !== seconds) return;
+  if (applied) await pollTick();
+  else markDirty(id);
 }
 
-export function setTtlSeconds(seconds: number) {
-  if (!Number.isFinite(seconds) || seconds < 1) return;
-  const clamped = Math.min(86_400, Math.max(1, Math.floor(seconds)));
-  ttlSecondsSig.set(clamped);
-  if (!autoUnloadSig()) autoUnloadSig.set(true);
-  if (isServerRunning()) {
-    settingsDirtySig.set(true);
-  }
-  persistSettings();
-}
+export const setAutoUnloadEnabled = (autoUnload: boolean) =>
+  setModelTtl(selectedModel().id, { autoUnload, ttlSeconds: ttlSeconds() });
+export const setTtlSeconds = (seconds: number) =>
+  setModelTtl(selectedModel().id, { autoUnload: true, ttlSeconds: seconds });
 
 export function setOfflineMode(val: boolean) {
   offlineSig.set(val);
-  if (isServerRunning()) settingsDirtySig.set(true);
+  if (isServerRunning()) globalSettingsDirtySig.set(true);
   persistSettings();
 }
 
@@ -744,13 +819,13 @@ export function setDownloadSource(next: DownloadSource) {
     animateLayout();
   }
   downloadSourceSig.set(next);
-  if (isServerRunning()) settingsDirtySig.set(true);
+  if (isServerRunning()) globalSettingsDirtySig.set(true);
   persistSettings();
 }
 
 export function setCustomMirrorUrl(url: string) {
   customMirrorUrlSig.set(url);
-  if (isServerRunning()) settingsDirtySig.set(true);
+  if (isServerRunning()) globalSettingsDirtySig.set(true);
   persistSettings();
 }
 
@@ -831,58 +906,69 @@ export async function uninstallMagpiePlugin() {
 }
 
 // --- Engine lifecycle ---
+export function buildStartConfig(
+  overrideTuning?: TuningConfig,
+  syncOverride?: boolean,
+  lazyLoadOverride?: boolean,
+  model = selectedModel(),
+): Parameters<typeof Engines.start>[0] {
+  const lazy = lazyLoadOverride ?? lazyLoadSig();
+  const targets = [model, ...localRunnableModels().filter((m) => m.id !== model.id)];
+  const modelConfigs = targets.map((m) => {
+    const config = getModelConfig(m.id);
+    const { memoryBudgetGib: _budget, ...knobs } =
+      m.id === model.id && overrideTuning ? overrideTuning : config.tuning;
+    return {
+      modelId: m.id,
+      ...knobs,
+      idleReleaseS: effectiveModelTtlSeconds(m.id),
+      effectiveContext: estimateMemory(hardware(), m, {
+        ...knobs,
+        memoryBudgetGib: globalMemoryBudgetGib(),
+      }).effectiveContext,
+    } satisfies ModelRuntimeConfig;
+  });
+  const fallbackTtl = defaultTtlSig().autoUnload ? defaultTtlSig().ttlSeconds : 0;
+  return {
+    ...modelConfigs[0],
+    modelConfigs,
+    idleReleaseS: fallbackTtl,
+    syncMagpie: syncOverride ?? magpieAutoSyncSig(),
+    modelId: model.id,
+    modelName: model.name,
+    modelVariant: model.variant,
+    hasVision: model.hasVision,
+    modelPath: model.localPath ?? null,
+    lazyLoad: lazy,
+    offline: offlineSig(),
+    downloadSource: downloadSourceSig(),
+    customMirrorUrl: customMirrorUrlSig(),
+    memoryBudgetGib: globalMemoryBudgetGib(),
+  } satisfies Parameters<typeof Engines.start>[0];
+}
+
 export function startServer(
   overrideTuning?: TuningConfig,
   syncOverride?: boolean,
   lazyLoadOverride?: boolean,
+  model = selectedModel(),
 ): boolean {
-  const model = selectedModel();
   if (!model.supportedEngines.includes("tensa")) {
     showNotice(model.compatibilityNote || availabilitySig().tensaNote);
     return false;
   }
-  const tuning = overrideTuning ?? tuningSig();
   const lazy = lazyLoadOverride ?? lazyLoadSig();
-  const effectiveContext = recommendation().active.memory.effectiveContext;
-
   try {
-    const snap = Engines.start({
-      syncMagpie: syncOverride ?? magpieAutoSyncSig(),
-      modelId: model.id,
-      modelName: model.name,
-      modelVariant: model.variant,
-      hasVision: model.hasVision,
-      modelPath: model.localPath ?? null,
-      maxContext: tuning.maxContext,
-      effectiveContext,
-      idleReleaseS: effectiveTtlSeconds(),
-      lazyLoad: lazy,
-      noVision: tuning.noVision,
-      offline: offlineSig(),
-      downloadSource: downloadSourceSig(),
-      customMirrorUrl: customMirrorUrlSig(),
-      maxConcurrency: tuning.maxConcurrency,
-      memoryBudgetGib: tuning.memoryBudgetGib,
-
-      tensaProfile: tuning.tensaProfile,
-      tensaMtp: tuning.tensaMtp,
-      tensaMtpDepth: tuning.tensaMtpDepth,
-      tensaDenseBits: tuning.tensaDenseBits,
-      tensaPleResident: tuning.tensaPleResident,
-    });
+    const config = buildStartConfig(overrideTuning, syncOverride, lazyLoadOverride, model);
+    const snap = Engines.start(config);
     supervisorSig.set(snap);
-    runtimeModelsSig.set([]);
-    lastActivityAtMs = Date.now();
-    metricsSig.set({
-      ...EMPTY_METRICS,
+    resetRuntime();
+    daemonMemorySig.set({
+      ...EMPTY_MEMORY,
       released: lazy,
-      memoryBudgetBytes: hardwareSig().recommendedWorkingSetBytes,
+      memoryBudgetBytes:
+        globalMemoryBudgetGib() * 1024 ** 3 || hardware().recommendedWorkingSetBytes,
     });
-    lastCompletedCount = 0;
-    lastObservedDecodeTps = 0;
-    lastObservedTtftMs = 0;
-    lastLoadError = "";
-    settingsDirtySig.set(false);
     refreshLogs();
     return true;
   } catch (err) {
@@ -897,13 +983,7 @@ export function stopServer(force = false) {
   try {
     const snap = Engines.stop(force);
     supervisorSig.set(snap);
-    runtimeModelsSig.set([]);
-    metricsSig.set(EMPTY_METRICS);
-    lastCompletedCount = 0;
-    lastObservedDecodeTps = 0;
-    lastObservedTtftMs = 0;
-    lastLoadError = "";
-    settingsDirtySig.set(false);
+    resetRuntime();
     refreshLogs();
     try {
       magpieSig.set(Magpie.status());
@@ -916,19 +996,24 @@ export function shutdownForQuit(timeoutMs = 1500) {
     const snap = Engines.shutdown(timeoutMs);
     supervisorSig.set(snap);
   } catch {}
+  resetRuntime();
+}
+
+function resetRuntime() {
+  generation++;
   runtimeModelsSig.set([]);
-  metricsSig.set(EMPTY_METRICS);
-  lastCompletedCount = 0;
-  lastObservedDecodeTps = 0;
-  lastObservedTtftMs = 0;
+  daemonMemorySig.set(EMPTY_MEMORY);
+  modelMetricsMapSig.set({});
   lastLoadError = "";
-  settingsDirtySig.set(false);
+  dirtyModelIdsSig.set([]);
+  globalSettingsDirtySig.set(false);
 }
 
 export async function restartServer(overrideTuning?: TuningConfig, syncOverride?: boolean) {
+  const target = selectedModel();
   shutdownForQuit(2000);
   await delay(60);
-  startServer(overrideTuning, syncOverride);
+  startServer(overrideTuning, syncOverride, undefined, target);
 }
 
 export async function unloadWeights() {
@@ -967,35 +1052,45 @@ export async function unloadModel(modelId: string) {
 
 export async function loadWeights(targetModelId?: string) {
   const modelId = targetModelId ?? selectedModel().id;
-  const ttl = effectiveTtlSeconds();
-  metricsSig.update((m) => ({ ...m, restoring: true }));
+  const ttl = effectiveModelTtlSeconds(modelId);
+  const epoch = generation;
+  daemonMemorySig.update((m) => ({ ...m, restoring: true }));
   try {
     const res = await fetch(`${internalBaseUrl()}/v1/runtime/models/load`, {
       method: "POST",
       headers: internalHeaders(true),
       body: JSON.stringify({
         modelId,
-        pin: ttl === 0,
+        pin: false,
         ...(ttl > 0 ? { keepAliveS: ttl } : {}),
       }),
     });
     if (!res.ok) {
       const body = await res.text().catch(() => "");
+      if (epoch !== generation) return;
       const msg = `Load failed: HTTP ${res.status}${body ? ` · ${body.slice(0, 120)}` : ""}`;
       lastLoadError = msg;
       supervisorSig.update((s) => ({ ...s, lastError: msg }));
       showNotice(msg);
-    } else {
+    } else if (epoch === generation) {
+      if (ttl === 0 && effectiveModelTtlSeconds(modelId) === 0) {
+        try {
+          if (!Engines.setModelTtl(modelId, 0)) markDirty(modelId);
+        } catch {
+          markDirty(modelId);
+        }
+      }
       lastLoadError = "";
       supervisorSig.update((s) => (s.lastError ? { ...s, lastError: "" } : s));
     }
   } catch (e) {
+    if (epoch !== generation) return;
     const msg = e instanceof Error ? e.message : String(e);
     lastLoadError = msg;
     supervisorSig.update((s) => ({ ...s, lastError: msg }));
     showNotice(msg);
   } finally {
-    metricsSig.update((m) => ({ ...m, restoring: false }));
+    if (epoch === generation) daemonMemorySig.update((m) => ({ ...m, restoring: false }));
     await pollTick();
   }
 }
@@ -1052,32 +1147,52 @@ function buildAsrProbeMultipart(modelId: string): { contentType: string; body: U
 }
 
 // --- Quick test prompt & Benchmarks (Measure + Auto-Tune) ---
+async function probeAsr(id: string) {
+  const epoch = generation;
+  const { contentType, body } = buildAsrProbeMultipart(id);
+  const started = Date.now();
+  const res = await fetch(internalBaseUrl() + "/v1/audio/transcriptions", {
+    method: "POST",
+    headers: { ...internalHeaders(), "Content-Type": contentType },
+    body,
+  });
+  if (!res.ok) throw new Error("ASR HTTP " + res.status);
+  await res.text();
+  const latency = Math.max(1, Date.now() - started);
+  if (epoch !== generation) throw new Error(t("phaseStopped"));
+  const previous = modelMetricsMapSig()[id] ?? EMPTY_METRICS;
+  recordMetrics(id, { lastLatencyMs: latency, completedRequests: previous.completedRequests + 1 });
+  return latency;
+}
+
+export async function runAsrBenchmark(id: string) {
+  const samples: number[] = [];
+  for (let i = 1; i <= 3; i++) {
+    benchSig.update((b) => ({ ...b, step: i }));
+    samples.push(await probeAsr(id));
+  }
+  return samples.sort((a, b) => a - b)[1];
+}
+
 export async function sendTestPrompt() {
   const model = selectedModel();
-  if (!isServerRunning() || !supervisorSig().registeredModels.includes(model.id)) {
-    const ok = startServer();
-    if (!ok) return;
-    await waitUntilReady(120_000);
+  if (!getModelCapabilities(model).supportsTestPrompt) return;
+  if (!model.supportedEngines.includes("tensa")) {
+    showNotice(model.compatibilityNote || availabilitySig().tensaNote);
+    return;
   }
   try {
+    if (!isServerRunning() || !supervisorSig().registeredModels.includes(model.id)) {
+      if (isServerRunning()) shutdownForQuit(2000);
+      if (!startServer()) return;
+      await waitUntilReady(120_000);
+    }
+    const epoch = generation;
     const started = Date.now();
     if (isAsrModel(model)) {
-      const { contentType, body } = buildAsrProbeMultipart(model.id);
-      const headers = internalHeaders(false);
-      headers["Content-Type"] = contentType;
-      const res = await fetch(`${internalBaseUrl()}/v1/audio/transcriptions`, {
-        method: "POST",
-        headers,
-        body,
-      });
-      if (res.ok) {
-        const elapsedMs = Math.max(1, Date.now() - started);
-        lastObservedTtftMs = elapsedMs;
-        await pollTick();
-        refreshLogs();
-      } else {
-        showNotice(`ASR HTTP ${res.status}`);
-      }
+      await probeAsr(model.id);
+      await pollTick();
+      refreshLogs();
       return;
     }
     const res = await fetch(`${internalBaseUrl()}/v1/chat/completions`, {
@@ -1090,7 +1205,8 @@ export async function sendTestPrompt() {
         messages: [
           {
             role: "user",
-            content: "Explain Apple Silicon unified memory bandwidth for LLM decoding in two sentences.",
+            content:
+              "Explain Apple Silicon unified memory bandwidth for LLM decoding in two sentences.",
           },
         ],
       }),
@@ -1110,194 +1226,178 @@ export async function sendTestPrompt() {
           ((data.usage?.completion_tokens ?? 0) > 0
             ? data.usage!.completion_tokens! / elapsedSec
             : 0);
-        if (decodeTps > 0 && Number.isFinite(decodeTps)) {
-          lastObservedDecodeTps = decodeTps;
-        }
         const ttftMs =
           typeof data.x_tensa_ttft_secs === "number" && Number.isFinite(data.x_tensa_ttft_secs)
             ? data.x_tensa_ttft_secs * 1000
             : data.timings?.ttft_ms;
-        if (typeof ttftMs === "number" && ttftMs > 0 && Number.isFinite(ttftMs)) {
-          lastObservedTtftMs = ttftMs;
-        }
+        if (epoch === generation)
+          recordMetrics(
+            model.id,
+            {
+              ...(positiveOrZero(decodeTps) ? { liveDecodeTps: decodeTps } : {}),
+              ...(positiveOrZero(ttftMs) ? { ttftMs } : {}),
+            },
+            false,
+          );
       } catch {}
       await pollTick();
       refreshLogs();
+    } else {
+      showNotice(`HTTP ${res.status}`);
     }
   } catch (e) {
     showNotice(String(e));
   }
 }
 
-export async function runMeasureBenchmark() {
-  if (benchSig().running) return;
-  const model = selectedModel();
-  const tuning = { ...tuningSig() };
-
+function beginBench(id: string, total: number, currentLabel = "") {
   benchSig.update((b) => ({
     ...b,
     running: true,
+    activeModelId: id,
     step: 1,
-    total: 1,
-    currentLabel: `TENSA · ${recommendation().active.summaryPills.slice(0, 2).join(" ")}`,
-    error: "",
+    total,
+    currentLabel,
+    errorByModel: { ...b.errorByModel, [id]: "" },
   }));
+}
 
+function finishBench(id: string, rows: BenchmarkMeasurement[], error = "") {
+  const state = benchSig();
+  const previous = state.resultsByModel[id] ?? [];
+  const resultsByModel = { ...state.resultsByModel, [id]: [...rows, ...previous].slice(0, 12) };
+  if (rows.length) persistBenchmarks(resultsByModel);
+  benchSig.set({
+    ...state,
+    running: false,
+    activeModelId: null,
+    currentLabel: "",
+    resultsByModel,
+    errorByModel: { ...state.errorByModel, [id]: error },
+  });
+}
+
+async function measure(
+  model: ModelDescriptor,
+  tuning: TuningConfig,
+  goal: WorkloadGoal,
+  label: string,
+): Promise<BenchmarkMeasurement> {
+  const epoch = generation;
+  const latencyMs = isAsrModel(model) ? await runAsrBenchmark(model.id) : undefined;
+  const result =
+    latencyMs === undefined
+      ? await runHttpBenchmark(
+          internalBaseUrl(),
+          Engines.internalToken() || null,
+          model.id,
+          Math.min(4, tuning.maxConcurrency),
+        )
+      : { decodeTps: 0, prefillTps: 0, aggregateTps: 0, ttftMs: 0 };
+  if (epoch !== generation) throw new Error(t("phaseStopped"));
+  if (!latencyMs)
+    recordMetrics(
+      model.id,
+      {
+        liveDecodeTps: result.decodeTps,
+        prefillTps: result.prefillTps,
+        ttftMs: result.ttftMs,
+      },
+      true,
+    );
+  await pollTick();
+  const memoryBytes =
+    runtimeModels().find((m) => m.id === model.id)?.allocatedBytes ||
+    estimateMemory(hardware(), model, tuning).totalBytes;
+  return {
+    id: "tensa-" + Date.now(),
+    label,
+    modelId: model.id,
+    engine: "tensa",
+    tuning,
+    ...result,
+    memoryBytes,
+    latencyMs,
+    measuredAtMs: Date.now(),
+    score: latencyMs ? 1000 / latencyMs : scoreMeasurement(result, goal),
+  };
+}
+
+export async function runMeasureBenchmark() {
+  const model = selectedModel();
+  const caps = getModelCapabilities(model);
+  if (benchSig().running || !(caps.supportsChatBench || caps.supportsAsrBench)) return;
+  if (!model.supportedEngines.includes("tensa")) {
+    showNotice(model.compatibilityNote || availabilitySig().tensaNote);
+    return;
+  }
+  const { tuning, goal } = getModelConfig(model.id);
+  const label = caps.isAsr
+    ? "ASR · 3 × 0.5 s"
+    : recommendation().active.summaryPills.slice(0, 3).join(" · ");
+  beginBench(model.id, caps.isAsr ? 3 : 1, label);
   try {
-    if (!isServerRunning() || !supervisorSig().registeredModels.includes(model.id)) {
-      const ok = startServer(tuning, undefined, false);
-      if (!ok) throw new Error("Failed to start engine");
+    if (
+      !isServerRunning() ||
+      !supervisor().registeredModels.includes(model.id) ||
+      isSelectedModelDirty()
+    ) {
+      if (isServerRunning()) shutdownForQuit(2000);
+      if (!startServer(tuning, undefined, false, model))
+        throw new Error(supervisor().lastError || t("phaseError"));
     }
     await waitUntilReady(180_000);
-    const modelState = runtimeModelsSig().find((item) => item.id === model.id);
-    if (!modelState || modelState.state !== "ready") {
+    if (!runtimeModels().some((m) => m.id === model.id && m.state === "ready"))
       await loadWeights(model.id);
-    }
-
-    const token = Engines.internalToken() || null;
-    const res = await runHttpBenchmark(
-      internalBaseUrl(),
-      token,
-      model.id,
-      Math.min(4, tuning.maxConcurrency),
-    );
-    if (res.decodeTps > 0) lastObservedDecodeTps = res.decodeTps;
-    if (res.ttftMs > 0) lastObservedTtftMs = res.ttftMs;
-    await pollTick();
-
-    const memBytes =
-      metricsSig().memoryUsedBytes || recommendation().active.memory.totalBytes;
-    const measurement: BenchmarkMeasurement = {
-      id: `tensa-${Date.now()}`,
-      label: recommendation().active.summaryPills.slice(0, 3).join(" · "),
-      engine: "tensa",
-      modelId: model.id,
-      tuning,
-      decodeTps: res.decodeTps,
-      prefillTps: res.prefillTps,
-      ttftMs: res.ttftMs,
-      aggregateTps: res.aggregateTps,
-      memoryBytes: memBytes,
-      score: scoreMeasurement(res, goalSig()),
-      measuredAtMs: Date.now(),
-    };
-
-    benchSig.update((b) => {
-      const next = [
-        measurement,
-        ...b.results.filter((x) => x.label !== measurement.label || x.modelId !== model.id),
-      ].slice(0, 24);
-      persistBenchmarks(next);
-      return { ...b, running: false, step: 1, total: 1, currentLabel: "", results: next };
-    });
+    finishBench(model.id, [await measure(model, tuning, goal, label)]);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    benchSig.update((b) => ({ ...b, running: false, error: msg }));
-    showNotice(msg);
+    finishBench(model.id, [], String(err));
   }
 }
 
 export async function runAutoTuneSweep() {
-  if (benchSig().running) return;
   const model = selectedModel();
-  const hw = hardwareSig();
+  if (benchSig().running || !getModelCapabilities(model).supportsAutoTune) return;
   const wasRunning = isServerRunning();
-  const prevTuning = { ...tuningSig() };
-  const candidates = buildAutoTuneCandidates(hw, model, prevTuning);
-
-  benchSig.update((b) => ({
-    ...b,
-    running: true,
-    step: 0,
-    total: candidates.length,
-    currentLabel: "",
-    error: "",
-  }));
-
+  const prevConfig = getModelConfig(model.id);
+  const candidates = buildAutoTuneCandidates(hardware(), model, prevConfig.tuning);
+  beginBench(model.id, candidates.length);
   const measured: BenchmarkMeasurement[] = [];
-  let lastErr = "";
-
-  for (let i = 0; i < candidates.length; i++) {
-    const cand = candidates[i];
-    benchSig.update((b) => ({
-      ...b,
-      step: i + 1,
-      currentLabel: cand.label,
-    }));
-
+  let error = "";
+  for (const [i, candidate] of candidates.entries()) {
+    benchSig.update((b) => ({ ...b, step: i + 1, currentLabel: candidate.label }));
     try {
       shutdownForQuit(2000);
       await delay(60);
-      const ok = startServer(cand.tuning, false, false);
-      if (!ok) {
-        lastErr = "Failed to start engine";
-        continue;
-      }
+      if (!startServer(candidate.tuning, false, false, model))
+        throw new Error(supervisor().lastError || t("phaseError"));
       await waitUntilReady(180_000);
-
-      const token = Engines.internalToken() || null;
-      const res = await runHttpBenchmark(
-        internalBaseUrl(),
-        token,
-        model.id,
-        Math.min(4, cand.tuning.maxConcurrency),
-      );
-      await pollTick();
-      const memBytes = metricsSig().memoryUsedBytes || recommendation().active.memory.totalBytes;
-
-      measured.push({
-        id: `${cand.id}-${Date.now()}`,
-        label: cand.label,
-        engine: "tensa",
-        modelId: model.id,
-        tuning: cand.tuning,
-        decodeTps: res.decodeTps,
-        prefillTps: res.prefillTps,
-        ttftMs: res.ttftMs,
-        aggregateTps: res.aggregateTps,
-        memoryBytes: memBytes,
-        score: scoreMeasurement(res, goalSig()),
-        measuredAtMs: Date.now(),
-      });
+      measured.push(await measure(model, candidate.tuning, prevConfig.goal, candidate.label));
     } catch (err) {
-      lastErr = err instanceof Error ? err.message : String(err);
+      error = String(err);
     }
   }
-
-  if (measured.length > 0) {
-    measured.sort((a, b) => b.score - a.score);
-    benchSig.update((b) => {
-      const others = b.results.filter((r) => r.modelId !== model.id);
-      const next = [...measured, ...others].slice(0, 24);
-      persistBenchmarks(next);
-      return { ...b, running: false, currentLabel: "", results: next };
-    });
-
-    const winner = measured[0];
-    tuningSig.set({ ...winner.tuning });
-    persistSettings();
-    shutdownForQuit(2000);
+  const winner = measured.sort((a, b) => b.score - a.score)[0];
+  shutdownForQuit(2000);
+  if (winner) updateModelTuning(model.id, winner.tuning);
+  if (winner || wasRunning) {
     await delay(60);
-    startServer(winner.tuning, magpieAutoSyncSig());
-    showNotice(t("noticeAppliedBest", { decode: winner.decodeTps.toFixed(1) }));
-  } else {
-    const errText = lastErr || "Auto-Tune failed";
-    benchSig.update((b) => ({ ...b, running: false, currentLabel: "", error: errText }));
-    shutdownForQuit(2000);
-    if (wasRunning) {
-      await delay(60);
-      startServer(prevTuning, magpieAutoSyncSig());
-      showNotice(t("noticeAutoTuneRestored", { error: errText }));
-    } else {
-      showNotice(errText);
+    if (!startServer(winner?.tuning ?? prevConfig.tuning, magpieAutoSyncSig(), undefined, model)) {
+      finishBench(model.id, measured, supervisor().lastError || t("phaseError"));
+      return;
     }
   }
+  finishBench(model.id, measured, winner ? "" : error || t("phaseError"));
+  if (winner && selectedModel().id === model.id)
+    showNotice(t("noticeAppliedBest", { decode: winner.decodeTps.toFixed(1) }));
 }
 
 // --- Background 1s poller ---
 let tickCount = 0;
+let lastAppliedTick = 0;
 async function pollTick() {
-  tickCount += 1;
+  const tick = ++tickCount;
+  const epoch = generation;
   try {
     liveHwSig.set(Hardware.liveStatus());
   } catch {}
@@ -1350,6 +1450,7 @@ async function pollTick() {
             state?: string;
             allocatedBytes?: number;
             activeLeases?: number;
+            pinned?: boolean;
             keepAliveS?: number | null;
             idleSeconds?: number | null;
           }>;
@@ -1360,30 +1461,36 @@ async function pollTick() {
       .filter((item) => Boolean(item.descriptor?.id))
       .map((item) => {
         const state: LoadedModelStatus["state"] =
-          item.state === "ready"
-            ? "ready"
-            : item.state === "loading"
-              ? "loading"
-              : "unloaded";
-        const ttlRem =
-          state === "ready" &&
+          item.state === "ready" ? "ready" : item.state === "loading" ? "loading" : "unloaded";
+        const finiteKeepAlive =
           typeof item.keepAliveS === "number" &&
           item.keepAliveS > 0 &&
-          item.keepAliveS < 1_000_000_000 &&
-          typeof item.idleSeconds === "number"
-            ? Math.max(0, Math.floor(item.keepAliveS - item.idleSeconds))
+          item.keepAliveS < 1_000_000_000
+            ? item.keepAliveS
+            : null;
+        const ttlRem =
+          state === "ready" && finiteKeepAlive !== null
+            ? typeof item.idleSeconds === "number"
+              ? Math.max(0, Math.floor(finiteKeepAlive - item.idleSeconds))
+              : Math.floor(finiteKeepAlive)
             : null;
         return {
           id: item.descriptor!.id!,
           state,
           allocatedBytes: Number(item.allocatedBytes ?? 0),
           activeLeases: Number(item.activeLeases ?? 0),
-          ttlRemainingSeconds: ttlRem,
+          pinned: !!item.pinned,
+          keepAliveS: finiteKeepAlive,
+          ttlRemainingSeconds: item.pinned ? null : ttlRem,
         };
       });
+    const chatIds = sup.registeredModels.filter(
+      (id) => getModelCapabilities(descriptor(id)).isChat,
+    );
+    const byModel = parsePrometheusByModel(mRes.ok ? await mRes.text() : "", chatIds);
+    if (epoch !== generation || tick < lastAppliedTick) return;
+    lastAppliedTick = tick;
     runtimeModelsSig.set(parsedModels);
-
-    const prom = mRes.ok ? parsePrometheus(await mRes.text()) : {};
     const readyList = parsedModels.filter((item) => item.state === "ready");
     const loadingList = parsedModels.filter((item) => item.state === "loading");
     const loadedCount = rt.loadedModels ?? rt.loaded_models ?? readyList.length;
@@ -1394,126 +1501,114 @@ async function pollTick() {
       supervisorSig.update((s) => (s.lastError ? { ...s, lastError: "" } : s));
     }
 
-    const totalLeases = parsedModels.reduce((acc, item) => acc + item.activeLeases, 0);
-    const active = Math.max(
-      prom.qwen4_in_flight_requests ?? 0,
-      prom.gemma4_in_flight_requests ?? 0,
-      totalLeases,
-    );
-    const completed = (prom.qwen4_requests_total ?? 0) + (prom.gemma4_requests_total ?? 0);
-    const streamingDecode =
-      positiveOrZero(prom.gemma4_live_decode_tok_per_sec) ||
-      positiveOrZero(prom.qwen4_live_decode_tok_per_sec);
-    const recentDecode =
-      positiveOrZero(prom.gemma4_last_decode_tok_per_sec) ||
-      positiveOrZero(prom.qwen4_last_decode_tok_per_sec) ||
-      positiveOrZero(prom.gemma4_decode_tok_per_sec) ||
-      positiveOrZero(prom.qwen4_decode_tok_per_sec);
-    const liveDecode =
-      (active > 0 ? streamingDecode : 0) || recentDecode || lastObservedDecodeTps;
-    const prefill =
-      positiveOrZero(prom.gemma4_prefill_tok_per_sec) ||
-      positiveOrZero(prom.qwen4_prefill_tok_per_sec);
-    const lastTtftSecs =
-      positiveOrZero(prom.gemma4_last_ttft_seconds) ||
-      positiveOrZero(prom.qwen4_last_ttft_seconds);
-    const ttftSum =
-      (prom.qwen4_ttft_seconds_total ?? 0) + (prom.gemma4_ttft_seconds_total ?? 0);
-    const ttftMs =
-      lastTtftSecs > 0
-        ? lastTtftSecs * 1000
-        : ttftSum > 0 && completed > 0
-          ? (ttftSum / completed) * 1000
-          : lastObservedTtftMs;
-
-    const minTtl = readyList.reduce<number | undefined>((acc, item) => {
-      if (item.ttlRemainingSeconds === null) return acc;
-      return acc === undefined ? item.ttlRemainingSeconds : Math.min(acc, item.ttlRemainingSeconds);
-    }, undefined);
-    const sumAllocated = readyList.reduce((acc, item) => acc + item.allocatedBytes, 0);
-
-    updateMetricsSample(
-      {
-        memoryUsedBytes: released
-          ? 0
-          : (rt.deviceAllocatedBytes ??
-            rt.device_allocated_bytes ??
-            rt.trackedModelBytes ??
-            sumAllocated ??
-            prom.qwen4_active_gpu_bytes ??
-            prom.gemma4_active_gpu_bytes ??
-            0),
-        memoryBudgetBytes:
-          rt.memoryBudgetBytes ??
-          rt.memory_budget_bytes ??
-          hardwareSig().recommendedWorkingSetBytes,
-        released,
-        restoring,
-        ttlRemainingSeconds: computeTtlRemaining(minTtl, released, active, completed),
-        activeRequests: active,
-        queuedRequests: 0,
-        completedRequests: completed,
-        liveDecodeTps: liveDecode,
-        prefillTps: prefill,
-        ttftMs,
-        draftAcceptRate: prom.qwen4_mtp_acceptance_ratio ?? 0,
-      },
-      active > 0 && streamingDecode > 0,
-    );
+    let totalActiveRequests = 0;
+    const next = { ...modelMetricsMapSig() };
+    const ids = new Set([...sup.registeredModels, ...parsedModels.map((m) => m.id)]);
+    for (const id of ids) {
+      const previous = next[id] ?? EMPTY_METRICS;
+      const runtime = parsedModels.find((m) => m.id === id);
+      const p = byModel[id] ?? {};
+      const activeRequests = Math.max(runtime?.activeLeases ?? 0, p.in_flight_requests ?? 0);
+      totalActiveRequests += activeRequests;
+      const completedRequests = p.requests_total ?? previous.completedRequests;
+      const streaming = activeRequests > 0 ? positiveOrZero(p.live_decode_tok_per_sec) : 0;
+      const recent =
+        positiveOrZero(p.last_decode_tok_per_sec) || positiveOrZero(p.decode_tok_per_sec);
+      const ttft =
+        positiveOrZero(p.last_ttft_seconds) ||
+        (completedRequests > 0 ? positiveOrZero(p.ttft_seconds_total) / completedRequests : 0);
+      next[id] = sampleMetrics(
+        previous,
+        {
+          activeRequests,
+          completedRequests,
+          queuedRequests: p.queued_requests ?? 0,
+          liveDecodeTps: streaming || recent || previous.liveDecodeTps,
+          prefillTps: positiveOrZero(p.prefill_tok_per_sec) || previous.prefillTps,
+          ttftMs: ttft * 1000 || previous.ttftMs,
+          draftAcceptRate: p.mtp_acceptance_ratio ?? previous.draftAcceptRate,
+        },
+        !!streaming,
+      );
+    }
+    modelMetricsMapSig.set(next);
+    daemonMemorySig.set({
+      memoryUsedBytes: released
+        ? 0
+        : (rt.deviceAllocatedBytes ??
+          rt.device_allocated_bytes ??
+          rt.trackedModelBytes ??
+          readyList.reduce((sum, item) => sum + item.allocatedBytes, 0)),
+      memoryBudgetBytes:
+        rt.memoryBudgetBytes ?? rt.memory_budget_bytes ?? hardware().recommendedWorkingSetBytes,
+      released,
+      restoring,
+      totalActiveRequests,
+    });
   } catch {
     // Daemon warming up or transient poll failure
   }
-}
-
-function computeTtlRemaining(
-  reported: number | null | undefined,
-  released: boolean,
-  active: number,
-  completed: number,
-): number | null {
-  if (active > 0 || completed > lastCompletedCount) {
-    lastActivityAtMs = Date.now();
-  }
-  if (released) return null;
-  if (typeof reported === "number" && Number.isFinite(reported)) {
-    return Math.max(0, Math.floor(reported));
-  }
-  const ttl = effectiveTtlSeconds();
-  if (ttl <= 0) return null;
-  const elapsed = Math.floor((Date.now() - lastActivityAtMs) / 1000);
-  return Math.max(0, ttl - elapsed);
 }
 
 function positiveOrZero(v: number | undefined): number {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 }
 
-function updateMetricsSample(
-  next: Omit<LiveMetrics, "avgDecodeTps" | "history">,
-  recordLivePoint = false,
-) {
-  metricsSig.update((prev) => {
-    let history = prev.history;
-    if (next.completedRequests < lastCompletedCount) {
-      history = [];
+function sampleMetrics(
+  previous: ModelMetrics,
+  patch: Partial<ModelMetrics>,
+  record: boolean,
+): ModelMetrics {
+  const next = { ...previous, ...patch };
+  let history = next.completedRequests < previous.lastCompletedCount ? [] : previous.history;
+  if ((record || next.completedRequests > previous.lastCompletedCount) && next.liveDecodeTps > 0) {
+    const index = (history[history.length - 1]?.index ?? 0) + 1;
+    history = [...history, { index, tps: next.liveDecodeTps }].slice(-20);
+  }
+  const recent = history.slice(-10);
+  const avgDecodeTps = recent.length
+    ? recent.reduce((sum, point) => sum + point.tps, 0) / recent.length
+    : next.liveDecodeTps;
+  return { ...next, lastCompletedCount: next.completedRequests, history, avgDecodeTps };
+}
+
+function recordMetrics(id: string, patch: Partial<ModelMetrics>, record = false) {
+  modelMetricsMapSig.update((all) => ({
+    ...all,
+    [id]: sampleMetrics(all[id] ?? EMPTY_METRICS, patch, record),
+  }));
+}
+
+export function parsePrometheusByModel(
+  text: string,
+  registeredChatModelIds: string[],
+): Record<string, Record<string, number>> {
+  const out: Record<string, Record<string, number>> = Object.create(null);
+  const fallback: Record<string, number> = {};
+  for (const line of text.split("\n")) {
+    const match = /^\s*(\w+)(?:\{(.*)\})?\s+(\S+)/.exec(line);
+    if (!match) continue;
+    const value = Number(match[3]);
+    if (!Number.isFinite(value)) continue;
+    const family = /(?:^|,)\s*family="(\w+)"/.exec(match[2] ?? "")?.[1];
+    const metric = match[1].replace(/^tensa_/, "");
+    const name =
+      family && metric.startsWith(family + "_")
+        ? metric.slice(family.length + 1)
+        : metric.replace(/^(?:gemma\d*|qwen\d*|llama\d*|cohere_asr|mistral\d*)_/, "");
+    const label = /(?:^|,)\s*model\s*=\s*"((?:\\.|[^"\\])*)"/.exec(match[2] ?? "");
+    if (label) {
+      const id = label[1].replace(/\\(["\\])/g, "$1");
+      (out[id] ??= {})[name] = value;
+    } else if (registeredChatModelIds.length === 1 && !match[2]) {
+      fallback[name] = Math.max(fallback[name] ?? value, value);
     }
-    const completedNew = next.completedRequests > lastCompletedCount;
-    if ((recordLivePoint || completedNew) && next.liveDecodeTps > 0) {
-      const nextIdx = history.length > 0 ? history[history.length - 1].index + 1 : 1;
-      history = [...history, { index: nextIdx, tps: next.liveDecodeTps }].slice(-20);
-    }
-    lastCompletedCount = next.completedRequests;
-    const avgSlice = history.slice(-10);
-    const avgDecodeTps =
-      avgSlice.length > 0
-        ? avgSlice.reduce((s, p) => s + p.tps, 0) / avgSlice.length
-        : next.liveDecodeTps;
-    return {
-      ...next,
-      avgDecodeTps,
-      history,
-    };
-  });
+  }
+  if (registeredChatModelIds.length === 1 && Object.keys(fallback).length) {
+    const id = registeredChatModelIds[0];
+    out[id] = { ...fallback, ...out[id] };
+  }
+  return out;
 }
 
 export function parsePrometheus(text: string): Record<string, number> {
@@ -1541,7 +1636,7 @@ async function waitUntilReady(timeoutMs: number): Promise<void> {
       const snap = Engines.status();
       supervisorSig.set(snap);
       if (snap.phase === "ready") return;
-      if (snap.phase === "error") throw new Error(snap.lastError || "Engine failed to start");
+      if (snap.phase === "error") throw new Error("Engine failed to start " + snap.lastError);
     } catch (e) {
       if (e instanceof Error && e.message.includes("Engine failed")) throw e;
     }
@@ -1620,8 +1715,7 @@ export async function downloadAndInstallUpdate(onQuitOnly = false): Promise<void
     }
   } catch (err) {
     const isAbort =
-      (err instanceof Error && err.name === "AbortError") ||
-      String(err).includes("ABORT_ERR");
+      (err instanceof Error && err.name === "AbortError") || String(err).includes("ABORT_ERR");
     if (!isAbort) {
       showNotice(t("noticeUpdateDownloadFailed", { error: String(err) }));
     }

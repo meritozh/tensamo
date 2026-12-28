@@ -5,6 +5,40 @@ export type ResolvedLocale = "zh-Hans" | "en";
 
 const STRINGS = {
   en: {
+    tabSpeed: "Speed",
+    tabConfig: "Config",
+    tabBench: "Bench",
+    modelLoaded: "Loaded",
+    modelLocal: "Local",
+    modelRemote: "Remote",
+    gpuBudget: "GPU memory budget",
+    ttlTitle: "Idle unload (TTL)",
+    neverPin: "Never (Pin)",
+    pinned: "Pinned",
+    unitSec: "sec",
+    unitMin: "min",
+    unitHr: "hr",
+    unitDay: "day",
+    ttlHint: "Applies live without restarting the daemon",
+    configDirty: "Restart to apply changes to this model.",
+    applyRestart: "Apply & Restart",
+    workload: "Workload goal",
+    parameters: "Model parameters",
+    modelConfig: "Model configuration",
+    configure: "Configure",
+    testAsr: "Test ASR",
+    asrSpeed: "Transcription latency",
+    speedStopped: "Start the daemon to see live performance for this model.",
+    speedAsrEmpty: "Run Test ASR to time a 0.5 s audio sample.",
+    speedNonChatNote: "No speed test is available for this model.",
+    recentAvg: "Last request · avg {avg} tok/s",
+    leases: "{n} active",
+    completed: "{n} completed",
+    asrBench: "ASR benchmark",
+    estimated: "Estimated performance",
+    asrMedian: "Median of three 0.5 s audio probes · Est. {memory}",
+    otherRunning: "Benchmark running for {id}",
+    noResults: "No measurements for this model yet.",
     appName: "Tensamo",
     tagline: "Local Multi-Model Tensa Daemon",
     nativeBadge: "Native",
@@ -217,6 +251,40 @@ const STRINGS = {
     logsEmpty: "No engine output yet.",
   },
   "zh-Hans": {
+    tabSpeed: "速度",
+    tabConfig: "配置",
+    tabBench: "基准测试",
+    modelLoaded: "已加载",
+    modelLocal: "本地",
+    modelRemote: "远程",
+    gpuBudget: "GPU 显存预算",
+    ttlTitle: "空闲卸载（TTL）",
+    neverPin: "永不卸载（常驻）",
+    pinned: "常驻",
+    unitSec: "秒",
+    unitMin: "分钟",
+    unitHr: "小时",
+    unitDay: "天",
+    ttlHint: "即时生效，无需重启服务",
+    configDirty: "重启服务以应用此模型的更改",
+    applyRestart: "应用并重启",
+    workload: "工作负载目标",
+    parameters: "模型参数",
+    modelConfig: "模型配置",
+    configure: "调整配置",
+    testAsr: "测试语音识别",
+    asrSpeed: "转写延迟",
+    speedStopped: "启动服务后可查看此模型的实时性能。",
+    speedAsrEmpty: "点击测试语音识别，测量 0.5 秒音频的转写耗时。",
+    speedNonChatNote: "此模型暂不支持测速。",
+    recentAvg: "上次请求 · 平均 {avg} tok/s",
+    leases: "{n} 个活跃请求",
+    completed: "已完成 {n} 次",
+    asrBench: "语音识别基准测试",
+    estimated: "预估性能",
+    asrMedian: "3 次 0.5 秒音频转写耗时中位数 · 预计占用 {memory}",
+    otherRunning: "正在测试其他模型 · {id}",
+    noResults: "此模型暂无实测记录。",
     appName: "Tensamo",
     tagline: "本地多模型 Tensa 常驻服务",
     nativeBadge: "原生引擎",
@@ -488,17 +556,9 @@ export function formatDuration(ms: number): string {
 
 export function formatTtl(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
-  const zh = resolvedLocale() === "zh-Hans";
-  if (s >= 3600 && s % 3600 === 0) {
-    return zh ? `${s / 3600} 小时` : `${s / 3600} h`;
-  }
-  if (s >= 60 && s % 60 === 0) {
-    return zh ? `${s / 60} 分钟` : `${s / 60} min`;
-  }
-  if (s >= 60) {
-    const m = Math.floor(s / 60);
-    const rem = s % 60;
-    return zh ? `${m} 分 ${rem} 秒` : `${m}m ${rem}s`;
-  }
-  return zh ? `${s} 秒` : `${s}s`;
+  const units = resolvedLocale() === "zh-Hans" ? [" 天", " 小时", " 分钟", " 秒"] : ["d", "h", "m", "s"];
+  const steps = [86400, 3600, 60, 1];
+  const index = s >= 172800 ? 0 : s >= 3600 ? 1 : s >= 60 ? 2 : 3;
+  const rest = Math.floor((s % steps[index]) / (steps[index + 1] ?? 1));
+  return Math.floor(s / steps[index]) + units[index] + (rest ? " " + rest + units[index + 1] : "");
 }

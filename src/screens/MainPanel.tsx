@@ -4,7 +4,6 @@ import { Button as BaseButton, Progress } from "nsh/base";
 import {
   Badge,
   Button,
-  Card,
   Combobox,
   Icon,
   IconButton,
@@ -12,42 +11,34 @@ import {
   SPRING,
   SegmentedBar,
   SegmentedControl,
-  SpeedChart,
   type BadgeTone,
   type ComboboxOption,
 } from "../ui";
 import {
-  activeTuning,
-  applyBestMeasuredConfig,
-  applyRecommendedConfig,
   availableLocalModelCount,
-  benchmarkState,
   copyMagpieModelSlug,
-  currentModelBenchmarks,
   cycleTheme,
   derivedPhase,
-  effectiveTtlSeconds,
   hardware,
   installMagpiePlugin,
   isServerRunning,
   liveHardware,
-  liveMetrics,
+  daemonMemory,
+  workspaceTab,
+  setWorkspaceTab,
+  isSelectedModelDirty,
+  type WorkspaceTab,
+  type LoadedModelStatus,
   loadWeights,
   loadedRuntimeModels,
   magpieBusy,
   magpieModelSlug,
   magpieStatus,
   models,
-  nowTick,
-  recommendation,
-  runAutoTuneSweep,
-  runMeasureBenchmark,
   selectModel,
   selectedModel,
   selectedModelRuntimeState,
-  sendTestPrompt,
   setScreen,
-  setWorkloadGoal,
   showNotice,
   shutdownForQuit,
   startServer,
@@ -57,11 +48,12 @@ import {
   unloadModel,
   unloadWeights,
   useCustomModel,
-  workloadGoal,
 } from "../store/appStore";
 import { normalizeCustomModelId } from "../engines/catalog";
-import type { WorkloadGoal } from "../engines/advisor";
-import { formatBytes, formatDuration, formatTtl, resolvedLocale, t, toggleLocale } from "../i18n";
+import { SpeedTab } from "./tabs/SpeedTab";
+import { ConfigTab } from "./tabs/ConfigTab";
+import { BenchTab } from "./tabs/BenchTab";
+import { formatBytes, formatTtl, resolvedLocale, t, toggleLocale } from "../i18n";
 
 function shortModelLabel(id: string): string {
   const slash = id.lastIndexOf("/");
@@ -73,10 +65,7 @@ export function MainPanel() {
   const lhw = () => liveHardware();
   const phase = () => derivedPhase();
   const sup = () => supervisor();
-  const m = () => liveMetrics();
-  const rec = () => recommendation();
-  const bench = () => benchmarkState();
-  const measured = () => currentModelBenchmarks();
+  const m = () => daemonMemory();
   const mp = () => magpieStatus();
   const loadedList = () => loadedRuntimeModels();
   const localCount = () => availableLocalModelCount();
@@ -193,27 +182,6 @@ export function MainPanel() {
     return { label: t("magpiePluginReady"), tone: "info" };
   };
 
-  const magpieSubtext = () => {
-    if (!mp().installed) return t("magpieSubMissing");
-    if (!mp().pluginInstalled || !mp().pluginConnected) {
-      return t("magpieSubNeedPlugin");
-    }
-    if (!mp().running) return t("magpieSubNotRunning");
-    const url = mp().gatewayUrl || "http://127.0.0.1:3425";
-    if (isServerRunning() && sup().magpieSynced) {
-      return t("magpieSubRunning", { url, n: localCount() });
-    }
-    return t("magpieSubStopped", { url });
-  };
-
-  const subtitle = () => {
-    const p = phase();
-    if (p === "stopped" || p === "error") return t("subNotRunning");
-    if (p === "loading") return sup().loadStage || t("subStarting");
-    const elapsed = Math.max(0, nowTick() - sup().startedAtMs);
-    return t("subRunningFor", { d: formatDuration(elapsed), n: localCount() });
-  };
-
   const modelOptions = (): ComboboxOption[] => {
     const all = models();
     const raw = isFilteringModels() ? (modelDraft() ?? "").trim() : "";
@@ -245,17 +213,13 @@ export function MainPanel() {
       opts.push({
         value: md.id,
         label: `${md.name} · ${md.variant}`,
-        subtitle: md.id,
+        subtitle: loadedList().some((r) => r.id === md.id && r.state === "ready")
+          ? "● " + t("modelLoaded") + " · " + md.id
+          : md.id,
         group: md.isLocal ? t("localTag") : md.isCustom ? t("customTag") : t("catalogTag"),
       });
     }
     return opts;
-  };
-
-  const contextChipText = () => {
-    const ctx = activeTuning().maxContext;
-    if (ctx <= 0) return `↔ ${t("contextAuto")}`;
-    return `↔ ${Math.round(ctx / 1024)}K`;
   };
 
   const thermalMeta = (): { label: string; tone: BadgeTone } => {
@@ -271,18 +235,6 @@ export function MainPanel() {
     }
   };
 
-  const memFitNote = () => {
-    const mem = rec().active.memory;
-    const vars = {
-      need: formatBytes(mem.totalBytes),
-      budget: formatBytes(mem.budgetBytes),
-    };
-    if (mem.status === "overflow") return { text: t("fitsOver", vars), tone: "danger" as const };
-    if (mem.status === "shorter") return { text: t("fitsShorter", vars), tone: "warning" as const };
-    if (mem.status === "tight") return { text: t("fitsTight", vars), tone: "warning" as const };
-    return { text: t("fitsOk", vars), tone: "success" as const };
-  };
-
   const liveMemRatio = () => {
     const budget = m().memoryBudgetBytes || hw().recommendedWorkingSetBytes || 1;
     return Math.min(1, m().memoryUsedBytes / budget);
@@ -295,17 +247,14 @@ export function MainPanel() {
     return "normal" as const;
   };
 
-  const goalOptions = (): { value: WorkloadGoal; label: string; testID: string }[] => [
-    { value: "solo", label: t("goalSolo"), testID: "goal-solo" },
-    { value: "balanced", label: t("goalBalanced"), testID: "goal-balanced" },
-    { value: "context", label: t("goalContext"), testID: "goal-context" },
-    { value: "throughput", label: t("goalThroughput"), testID: "goal-throughput" },
-  ];
-
   const mainAction = () => {
     const p = phase();
     if (p === "loading") {
-      return { label: t("btnCancel"), variant: "outline" as const, onPress: () => stopServer(true) };
+      return {
+        label: t("btnCancel"),
+        variant: "outline" as const,
+        onPress: () => stopServer(true),
+      };
     }
     if (p === "ready" || p === "generating" || p === "released" || p === "restoring") {
       if (!isTargetModelLocal()) {
@@ -328,7 +277,27 @@ export function MainPanel() {
   };
 
   const isSelectedLoaded = () => selectedModelRuntimeState()?.state === "ready";
-
+  const status = (rm: LoadedModelStatus | null) => {
+    if (rm?.state === "loading") return t("memModelLoading");
+    if (rm?.state === "ready") {
+      const ttl =
+        rm.pinned || rm.keepAliveS === null
+          ? "∞"
+          : formatTtl(rm.ttlRemainingSeconds ?? Math.floor(rm.keepAliveS));
+      return formatBytes(rm.allocatedBytes) + " · " + ttl;
+    }
+    if (!selectedModel().isLocal) return t("modelRemote");
+    return isServerRunning() ? t("phaseReleased") : t("modelLocal");
+  };
+  const tabs = (): { value: WorkspaceTab; label: string; testID: string }[] => [
+    { value: "speed", label: t("tabSpeed"), testID: "tab-speed" },
+    {
+      value: "config",
+      label: t("tabConfig") + (isSelectedModelDirty() ? " •" : ""),
+      testID: "tab-config",
+    },
+    { value: "bench", label: t("tabBench"), testID: "tab-bench" },
+  ];
   return (
     <View class="flex-1 bg-background">
       {/* Header */}
@@ -340,11 +309,30 @@ export function MainPanel() {
           <View class="min-w-0 flex-1 gap-0.5">
             <View class="flex-row items-center gap-1.5">
               <Text class="min-w-0 truncate text-[13.5px] font-semibold text-foreground">
-                {t("tensaName")}
+                {t("appName")}
               </Text>
               <Badge label={t("nativeBadge")} tone="success" />
             </View>
-            <Text class="truncate text-[10.5px] text-muted-foreground">{subtitle()}</Text>
+            <View class="flex-row min-w-0 items-center gap-1">
+              <View
+                accessibilityLabel={thermalMeta().label}
+                class="size-1.5 rounded-full"
+                classList={{
+                  "bg-success": thermalMeta().tone === "success",
+                  "bg-info": thermalMeta().tone === "info",
+                  "bg-warning": thermalMeta().tone === "warning",
+                  "bg-danger": thermalMeta().tone === "danger",
+                }}
+              />
+              <Text class="flex-1 min-w-0 truncate text-[10.5px] text-muted-foreground tabular-nums">
+                {hw().chipName.replace(/^Apple /, "") +
+                  " · " +
+                  hw().gpuCores +
+                  " GPU · " +
+                  Math.round(hw().totalMemoryBytes / 1024 ** 3) +
+                  " GB"}
+              </Text>
+            </View>
           </View>
         </View>
 
@@ -393,503 +381,219 @@ export function MainPanel() {
           />
         </View>
       </View>
-
-      <Scroll class="flex-1" contentClass="p-2.5 gap-2">
-        {/* Hardware Strip */}
-        <View class="flex-row items-center justify-between gap-2 rounded-(--radius-control) bg-card border border-border px-2.5 py-1.5">
-          <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-            <View class="shrink-0">
-              <Icon name="cpu" size="xs" tone="muted" />
-            </View>
-            <Text class="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground tabular-nums">
-              {t("hwSummary", {
-                chip: hw().chipName,
-                gpu: hw().gpuCores,
-                ram: Math.round(hw().totalMemoryBytes / (1024 * 1024 * 1024)),
-                bw: Math.round(hw().bandwidthGbps),
-              })}
-            </Text>
-          </View>
-          <Badge label={thermalMeta().label} tone={thermalMeta().tone} dot />
-        </View>
-
-        {/* Tensa Multi-Model Daemon & Model Card */}
-        <Card>
-          <View class="flex-row items-center justify-between gap-2">
-            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-              <Text class="min-w-0 truncate text-[12px] font-semibold text-foreground">
-                {t("daemonTitle")}
-              </Text>
-              <Badge label={t("daemonLocalCount", { n: localCount() })} tone="neutral" />
-            </View>
+      <View class="bg-card border-b border-border px-3 py-2 gap-1.5">
+        <View class="flex-row items-center min-w-0 gap-1.5">
+          <View testID="daemon-phase-badge">
             <Badge
               label={phaseMeta().label}
               tone={phaseMeta().tone}
               dot
-              pulse={
-                phase() === "loading" ||
-                phase() === "restoring" ||
-                phase() === "generating"
+              pulse={phase() === "loading" || phase() === "restoring" || phase() === "generating"}
+            />
+          </View>
+          <Text class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground tabular-nums">
+            {t("daemonLocalCount", { n: localCount() })}
+          </Text>
+          <View testID="magpie-pill" accessibilityLabel={magpieBadge().label}>
+            <If
+              when={mp().installed && (!mp().pluginInstalled || !mp().pluginConnected)}
+              else={
+                <If
+                  when={!!sup().magpieError && mp().running && isServerRunning()}
+                  else={<Badge label="Magpie" dot tone={magpieBadge().tone} />}
+                >
+                  <Button
+                    testID="sync-magpie-btn"
+                    label={t("magpieSync")}
+                    size="xs"
+                    onPress={syncMagpieNow}
+                  />
+                </If>
               }
-            />
-          </View>
-
-          <View class="gap-1.5">
-            <Combobox
-              testID="model-select"
-              inputTestID="model-input"
-              accessibilityLabel={t("secModel")}
-              value={selectedModel().id}
-              query={displayedModelQuery()}
-              options={modelOptions()}
-              placeholder={t("customModelPlaceholder")}
-              emptyText={t("modelSearchEmpty")}
-              monospace
-              onQueryChange={(q) => {
-                modelDraft.set(q);
-                isFilteringModels.set(true);
-              }}
-              onSelect={handleModelSelect}
-              onOpenChange={handleModelOpenChange}
-            />
-            <View class="flex-row items-center justify-between gap-2 px-0.5">
-              <Text class="min-w-0 flex-1 truncate text-[10.5px] text-muted-foreground">
-                {`${selectedModel().owner} · ${selectedModel().paramsLabel}`}
-              </Text>
-              <Text
-                class="shrink-0 text-[10.5px] font-medium tabular-nums transition-colors duration-200 motion-reduce:transition-none"
-                classList={{
-                  "text-success": memFitNote().tone === "success",
-                  "text-warning": memFitNote().tone === "warning",
-                  "text-danger": memFitNote().tone === "danger",
-                }}
-              >
-                {memFitNote().text}
-              </Text>
-            </View>
-          </View>
-
-          <If
-            when={
-              !selectedModel().supportedEngines.includes("tensa") &&
-              selectedModel().compatibilityNote
-            }
-          >
-            {(note) => (
-              <View class="rounded-md bg-warning-soft px-2 py-1.5">
-                <Text class="text-[10.5px] text-warning">{note()}</Text>
-              </View>
-            )}
-          </If>
-
-          <If when={phase() === "loading"}>
-            <View class="gap-1">
-              <Progress
-                value={Math.round(sup().loadProgress * 100)}
-                accessibilityLabel="Loading model"
-                trackClass="h-1.5 overflow-hidden rounded-full bg-muted"
-                indicatorClass="h-full rounded-full bg-primary transition-all duration-300 motion-reduce:transition-none"
-              />
-              <Text class="truncate text-[10.5px] text-muted-foreground">{sup().loadStage}</Text>
-            </View>
-          </If>
-
-          <If when={sup().lastError}>
-            <View class="rounded-md bg-danger-soft px-2.5 py-2 gap-1">
-              <Text class="text-[11px] font-mono text-danger">{sup().lastError}</Text>
-            </View>
-          </If>
-
-          {/* Controls row: Magpie Model Slug + Context chip + Main Start/Stop */}
-          <View class="flex-row items-center gap-1.5 pt-0.5">
-            <BaseButton
-              testID="copy-magpie-slug"
-              accessibilityLabel={t("btnCopy")}
-              onPress={() => copyMagpieModelSlug()}
-              class={`h-8 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-(--radius-control) bg-secondary px-2.5 hover:bg-accent ${MOTION.pressClass}`}
-              style={{ transitionTimingFunction: SPRING.snappy }}
             >
-              <View class="shrink-0">
-                <Icon name="globe" size="xs" tone="muted" />
-              </View>
-              <Text class="min-w-0 flex-1 truncate text-[11px] font-mono text-foreground">
-                {magpieModelSlug()}
-              </Text>
-              <View class="shrink-0">
-                <Icon name="copy" size="xs" tone="muted" />
-              </View>
-            </BaseButton>
-
-            <BaseButton
-              testID="context-chip"
-              accessibilityLabel={t("contextLabel")}
-              onPress={() => setScreen("settings")}
-              class={`h-8 shrink-0 items-center justify-center rounded-(--radius-control) bg-secondary px-2 hover:bg-accent ${MOTION.pressClass}`}
-              style={{ transitionTimingFunction: SPRING.snappy }}
-            >
-              <Text class="text-[11px] font-medium text-foreground tabular-nums">
-                {contextChipText()}
-              </Text>
-            </BaseButton>
-
-            <View class="shrink-0">
               <Button
-                testID="main-action-btn"
-                label={mainAction().label}
-                variant={mainAction().variant}
-                size="md"
-                disabled={phase() === "stopping"}
-                onPress={mainAction().onPress}
+                testID="install-magpie-plugin-btn"
+                label="+ Magpie"
+                size="xs"
+                disabled={magpieBusy()}
+                onPress={() => void installMagpiePlugin()}
               />
-            </View>
-          </View>
-        </Card>
-
-        {/* Magpie Unified Gateway Status Card */}
-        <Card
-          title={t("secMagpie")}
-          subtitle={magpieSubtext()}
-          right={<Badge label={magpieBadge().label} tone={magpieBadge().tone} dot />}
-          compact
-        >
-          <If when={sup().magpieError}>
-            {(err) => (
-              <View class="rounded-md bg-warning-soft px-2 py-1">
-                <Text class="text-[10.5px] text-warning">{err()}</Text>
-              </View>
-            )}
-          </If>
-
-          <If when={mp().installed && (!mp().pluginInstalled || !mp().pluginConnected)}>
-            <Button
-              testID="install-magpie-plugin-btn"
-              label={magpieBusy() ? t("magpieInstallingPlugin") : t("magpieInstallPlugin")}
-              icon="zap"
-              variant="primary"
-              size="xs"
-              fullWidth
-              disabled={magpieBusy()}
-              onPress={() => void installMagpiePlugin()}
-            />
-          </If>
-
-          <If
-            when={
-              Boolean(sup().magpieError) &&
-              mp().pluginInstalled &&
-              mp().pluginConnected &&
-              mp().running &&
-              isServerRunning()
-            }
-          >
-            <Button
-              testID="sync-magpie-btn"
-              label={t("magpieSync")}
-              icon="refresh"
-              variant="outline"
-              size="xs"
-              fullWidth
-              onPress={() => syncMagpieNow()}
-            />
-          </If>
-        </Card>
-
-        {/* Performance Recommendation & Auto-Tune Card */}
-        <Card
-          title={t("secPerf")}
-          right={
-            <Button
-              testID="apply-recommended-btn"
-              label={t("btnApplyRec")}
-              variant="ghost"
-              size="xs"
-              icon="zap"
-              onPress={() => applyRecommendedConfig()}
-            />
-          }
-        >
-          <SegmentedControl
-            value={workloadGoal()}
-            options={goalOptions()}
-            onChange={(g) => setWorkloadGoal(g)}
-          />
-
-          <View class="rounded-(--radius-control) bg-secondary/70 p-2 gap-1 transition-colors duration-200 motion-reduce:transition-none">
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-foreground">
-                {t("recWinner", {
-                  model: selectedModel().name,
-                  chip: hw().chipName,
-                  engine: t("tensaName"),
-                })}
-              </Text>
-              <Badge label={`${rec().active.decodeTps.toFixed(0)} tok/s`} tone="success" />
-            </View>
-            <Text class="text-[10.5px] text-muted-foreground tabular-nums">
-              {t("recEst", {
-                decode: rec().active.decodeTps.toFixed(1),
-                prefill: rec().active.prefillTps,
-                ttft: rec().active.ttftMs,
-              })}
-            </Text>
-
-            <View class="flex-row flex-wrap gap-1 pt-0.5">
-              <Each of={rec().active.summaryPills}>
-                {(pill) => (
-                  <View class="rounded bg-card border border-border px-1.5 py-0.5">
-                    <Text class="text-[10px] font-mono text-muted-foreground">{pill()}</Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </View>
-
-          <View class="flex-row items-center gap-1.5">
-            <Button
-              testID="measure-btn"
-              label={bench().running ? t("btnRunningBench") : t("btnMeasure")}
-              icon="gauge"
-              variant="outline"
-              size="sm"
-              fullWidth
-              disabled={bench().running}
-              onPress={() => void runMeasureBenchmark()}
-            />
-            <Button
-              testID="autotune-btn"
-              label={t("btnAutoTune")}
-              icon="zap"
-              variant="secondary"
-              size="sm"
-              fullWidth
-              disabled={bench().running}
-              onPress={() => void runAutoTuneSweep()}
-            />
-          </View>
-
-          <If when={bench().running}>
-            <View class="gap-1">
-              <Progress
-                value={bench().total > 0 ? Math.round((bench().step / bench().total) * 100) : 20}
-                accessibilityLabel="Benchmark progress"
-                trackClass="h-1.5 overflow-hidden rounded-full bg-muted"
-                indicatorClass="h-full rounded-full bg-info transition-all duration-300 motion-reduce:transition-none"
-              />
-              <Text class="text-[10.5px] text-muted-foreground">
-                {t("benchProgress", {
-                  i: bench().step,
-                  total: bench().total,
-                  label: bench().currentLabel,
-                })}
-              </Text>
-            </View>
-          </If>
-
-          <If
-            when={measured().length > 0}
-            else={<Text class="text-[10.5px] text-muted-foreground">{t("noBenchYet")}</Text>}
-          >
-            <View class="gap-1.5 pt-0.5">
-              <View class="flex-row items-center justify-between">
-                <Text class="text-[11px] font-semibold text-foreground">{t("measuredTitle")}</Text>
-                <Button
-                  testID="apply-best-btn"
-                  label={t("btnApplyBest")}
-                  variant="ghost"
-                  size="xs"
-                  icon="check"
-                  onPress={() => applyBestMeasuredConfig()}
-                />
-              </View>
-              <Each of={measured().slice(0, 3)}>
-                {(item, idx) => (
-                  <View
-                    class="rounded-(--radius-control) border border-border px-2 py-1.5 gap-0.5 transition-colors duration-200 motion-reduce:transition-none"
-                    classList={{ "bg-success-soft/40 border-success/40": idx() === 0 }}
-                  >
-                    <View class="flex-row items-center justify-between gap-1.5">
-                      <Text class="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground">
-                        {`TENSA · ${item().label}`}
-                      </Text>
-                      <If when={idx() === 0}>
-                        <Badge label={t("benchWinnerTag")} tone="success" />
-                      </If>
-                    </View>
-                    <View class="flex-row items-center justify-between gap-2">
-                      <Text class="shrink-0 text-[11px] font-semibold text-success tabular-nums">
-                        {`${item().decodeTps.toFixed(1)} tok/s`}
-                      </Text>
-                      <Text class="min-w-0 flex-1 truncate text-right text-[10.5px] text-muted-foreground tabular-nums">
-                        {`${t("colPrefill")} ${item().prefillTps} · ${t("colTtft")} ${item().ttftMs}ms · ${formatBytes(item().memoryBytes)}`}
-                      </Text>
-                    </View>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </If>
-        </Card>
-
-        {/* Memory Card (aggregate GPU memory across all resident models + per-model TTL & unload) */}
-        <If when={isServerRunning()}>
-          <Card
-            title={t("secMemory")}
-            right={
-              <BaseButton
-                testID="memory-ttl-chip"
-                accessibilityLabel={t("setIdleUnload")}
-                onPress={() => setScreen("settings")}
-                class={`rounded px-1.5 py-0.5 hover:bg-secondary ${MOTION.pressClass}`}
-                style={{ transitionTimingFunction: SPRING.snappy }}
-              >
-                <Text class="text-[10.5px] text-muted-foreground tabular-nums">
-                  {m().restoring
-                    ? t("memAutoLoading")
-                    : !m().released && m().ttlRemainingSeconds !== null
-                      ? t("memUnloadsIn", { d: formatTtl(m().ttlRemainingSeconds!) })
-                      : effectiveTtlSeconds() > 0
-                        ? t("memIdleNote", { d: formatTtl(effectiveTtlSeconds()) })
-                        : t("memIdleOff")}
-                </Text>
-              </BaseButton>
-            }
-          >
-            <SegmentedBar ratio={m().released ? 0 : liveMemRatio()} tone={liveMemTone()} />
-
-            <View class="flex-row items-center justify-between gap-2">
-              <View class="min-w-0 flex-1 flex-row items-baseline gap-1.5">
-                <Text class="shrink-0 text-[16px] font-semibold text-foreground tabular-nums">
-                  {m().released ? "0 GB" : formatBytes(m().memoryUsedBytes)}
-                </Text>
-                <Text class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground tabular-nums">
-                  {m().restoring
-                    ? t("memAutoLoading")
-                    : m().released
-                      ? t("memUnloaded")
-                      : t("memOfBudget", {
-                          budget: formatBytes(
-                            m().memoryBudgetBytes || hw().recommendedWorkingSetBytes,
-                          ),
-                        })}
-                </Text>
-              </View>
-
-              <View class="shrink-0 flex-row items-center gap-1">
-                <If when={!isSelectedLoaded() && !m().restoring && selectedModel().isLocal}>
-                  <Button
-                    testID="unload-load-btn"
-                    label={t("btnLoad")}
-                    variant="outline"
-                    size="xs"
-                    disabled={m().restoring}
-                    onPress={() => void loadWeights(selectedModel().id)}
-                  />
-                </If>
-                <If when={!m().released}>
-                  <Button
-                    testID={isSelectedLoaded() ? "unload-load-btn" : "unload-all-btn"}
-                    label={loadedList().length > 1 ? t("btnUnloadAll") : t("btnUnload")}
-                    variant="outline"
-                    size="xs"
-                    disabled={m().restoring}
-                    onPress={() => void unloadWeights()}
-                  />
-                </If>
-              </View>
-            </View>
-
-            <If when={loadedList().length > 0}>
-              <View class="gap-1 pt-1.5 border-t border-border">
-                <Text class="text-[10.5px] font-medium text-muted-foreground">
-                  {t("memLoadedModels", { n: loadedList().length })}
-                </Text>
-                <Each of={loadedList()}>
-                  {(rm) => (
-                    <View class="flex-row items-center justify-between gap-1.5 rounded bg-secondary/60 px-2 py-1">
-                      <Text class="min-w-0 flex-1 truncate text-[10.5px] font-mono text-foreground">
-                        {shortModelLabel(rm().id)}
-                      </Text>
-                      <Text class="shrink-0 text-[10px] text-muted-foreground tabular-nums">
-                        {rm().state === "loading"
-                          ? t("memModelLoading")
-                          : `${formatBytes(rm().allocatedBytes)}${
-                              rm().ttlRemainingSeconds !== null
-                                ? ` · ${formatTtl(rm().ttlRemainingSeconds!)}`
-                                : ""
-                            }`}
-                      </Text>
-                      <If when={rm().state === "ready"}>
-                        <Button
-                          label={t("btnUnload")}
-                          variant="ghost"
-                          size="xs"
-                          onPress={() => void unloadModel(rm().id)}
-                        />
-                      </If>
-                    </View>
-                  )}
-                </Each>
-              </View>
             </If>
-          </Card>
+          </View>
+          <Button
+            testID="main-action-btn"
+            size="xs"
+            variant={mainAction().variant}
+            label={mainAction().label}
+            onPress={mainAction().onPress}
+            disabled={phase() === "stopping"}
+          />
+        </View>
+        <If when={isServerRunning()}>
+          <View class="flex-row min-w-0 items-center gap-2">
+            <View class="min-w-0 flex-1">
+              <SegmentedBar thin ratio={liveMemRatio()} tone={liveMemTone()} />
+            </View>
+            <Text
+              testID="daemon-memory-text"
+              class="text-[10.5px] tabular-nums text-muted-foreground"
+            >
+              {m().released
+                ? "0 GB · " + t("phaseReleased")
+                : formatBytes(m().memoryUsedBytes) + " / " + formatBytes(m().memoryBudgetBytes)}
+            </Text>
+            <If when={loadedList().length > 1}>
+              <Button
+                testID="unload-all-btn"
+                label={t("btnUnloadAll")}
+                variant="ghost"
+                size="xs"
+                onPress={() => void unloadWeights()}
+              />
+            </If>
+          </View>
+        </If>
+        <If when={loadedList().length > 0}>
+          <Scroll class="max-h-24" contentClass="flex-row flex-wrap gap-1">
+            <Each of={loadedList()}>
+              {(rm) => (
+                <View class="max-w-full min-w-0 flex-row items-center rounded-full bg-secondary pl-2">
+                  <BaseButton
+                    testID={"loaded-model-pill-" + rm().id}
+                    class="min-w-0 shrink flex-row gap-1 py-1 items-center"
+                    onPress={() => handleModelSelect(rm().id)}
+                  >
+                    <Text class="min-w-0 truncate text-[10px] font-medium text-foreground">
+                      {shortModelLabel(rm().id).slice(0, 16)}
+                    </Text>
+                    <Text class="text-[10px] tabular-nums text-muted-foreground">
+                      {"· " + status(rm())}
+                    </Text>
+                  </BaseButton>
+                  <Button
+                    testID={"unload-model-btn-" + rm().id}
+                    size="xs"
+                    variant="ghost"
+                    label="×"
+                    accessibilityLabel={t("btnUnload") + " " + rm().id}
+                    disabled={rm().state === "loading"}
+                    onPress={() => void unloadModel(rm().id)}
+                  />
+                </View>
+              )}
+            </Each>
+          </Scroll>
+        </If>
+        <If when={phase() === "loading"}>
+          <View class="gap-1">
+            <Progress
+              value={Math.round(sup().loadProgress * 100)}
+              accessibilityLabel="Loading model"
+              trackClass="h-1.5 overflow-hidden rounded-full bg-muted"
+              indicatorClass="h-full rounded-full bg-primary transition-all duration-300 motion-reduce:transition-none"
+            />
+            <Text class="truncate text-[10.5px] text-muted-foreground">{sup().loadStage}</Text>
+          </View>
         </If>
 
-        {/* Generation Speed Card */}
-        <If when={isServerRunning()}>
-          <Card
-            title={t("secSpeed")}
-            right={
-              <View class="flex-row items-center gap-1.5">
-                <If when={m().queuedRequests > 0}>
-                  <Badge label={t("speedQueued", { n: m().queuedRequests })} tone="warning" />
-                </If>
-                <Button
-                  testID="test-prompt-btn"
-                  label={t("btnTestPrompt")}
-                  icon="play"
-                  variant="ghost"
-                  size="xs"
-                  onPress={() => void sendTestPrompt()}
-                />
-              </View>
-            }
+        <If when={sup().lastError}>
+          <View class="rounded-md bg-danger-soft px-2.5 py-2 gap-1">
+            <Text class="truncate text-[11px] font-mono text-danger">{sup().lastError}</Text>
+          </View>
+        </If>
+        <If when={sup().magpieError}>
+          <Text class="rounded bg-warning-soft p-1 truncate text-[11px] text-warning">
+            {sup().magpieError}
+          </Text>
+        </If>
+      </View>
+      <View class="px-3 pt-2.5 gap-2">
+        <View class="gap-1.5">
+          <Combobox
+            testID="model-select"
+            inputTestID="model-input"
+            accessibilityLabel={t("secModel")}
+            value={selectedModel().id}
+            query={displayedModelQuery()}
+            options={modelOptions()}
+            placeholder={t("customModelPlaceholder")}
+            emptyText={t("modelSearchEmpty")}
+            monospace
+            onQueryChange={(q) => {
+              modelDraft.set(q);
+              isFilteringModels.set(true);
+            }}
+            onSelect={handleModelSelect}
+            onOpenChange={handleModelOpenChange}
+          />
+          <View class="flex-row items-center justify-between gap-2 px-0.5">
+            <Text class="min-w-0 flex-1 truncate text-[10.5px] text-muted-foreground">
+              {`${selectedModel().owner} · ${selectedModel().paramsLabel}`}
+            </Text>
+            <View testID="model-runtime-badge">
+              <Badge
+                tone={isSelectedLoaded() ? "success" : "neutral"}
+                label={
+                  (isSelectedLoaded() ? t("modelLoaded") + " · " : "") +
+                  status(selectedModelRuntimeState())
+                }
+              />
+            </View>
+          </View>
+        </View>
+        <View class="flex-row items-center gap-1.5 pt-0.5">
+          <BaseButton
+            testID="copy-magpie-slug"
+            accessibilityLabel={t("btnCopy")}
+            onPress={() => copyMagpieModelSlug()}
+            class={`h-8 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-(--radius-control) bg-secondary px-2.5 hover:bg-accent ${MOTION.pressClass}`}
+            style={{ transitionTimingFunction: SPRING.snappy }}
           >
-            <If
-              when={m().completedRequests > 0 || m().liveDecodeTps > 0}
-              else={<Text class="text-[11px] text-muted-foreground">{t("speedEmpty")}</Text>}
-            >
-              <View class="flex-row items-end justify-between gap-2">
-                <View class="shrink-0 gap-0.5">
-                  <Text class="text-[19px] font-semibold text-success tabular-nums">
-                    {`${(m().liveDecodeTps || m().avgDecodeTps).toFixed(1)} tok/s`}
-                  </Text>
-                  <Text class="text-[10.5px] text-muted-foreground tabular-nums">
-                    {m().activeRequests > 0
-                      ? t("speedLiveNow", { avg: m().avgDecodeTps.toFixed(1) })
-                      : t("speedAvg")}
-                  </Text>
-                </View>
-                <View class="min-w-0 flex-1 items-end gap-0.5">
-                  <If when={m().ttftMs > 0}>
-                    <Text class="text-[10.5px] text-muted-foreground tabular-nums">
-                      {t("speedFirstToken", { s: (m().ttftMs / 1000).toFixed(2) })}
-                    </Text>
-                  </If>
-                  <If when={m().prefillTps > 0}>
-                    <Text class="text-[10.5px] text-muted-foreground tabular-nums">
-                      {t("speedPrefill", { v: Math.round(m().prefillTps) })}
-                    </Text>
-                  </If>
-                  <If when={m().draftAcceptRate > 0}>
-                    <Text class="text-[10.5px] text-muted-foreground tabular-nums">
-                      {t("speedDraftAcc", { pct: Math.round(m().draftAcceptRate * 100) })}
-                    </Text>
-                  </If>
-                </View>
-              </View>
-              <SpeedChart points={m().history} accessibilityLabel={t("secSpeed")} />
-            </If>
-          </Card>
+            <View class="shrink-0">
+              <Icon name="globe" size="xs" tone="muted" />
+            </View>
+            <Text class="min-w-0 flex-1 truncate text-[11px] font-mono text-foreground">
+              {magpieModelSlug()}
+            </Text>
+            <View class="shrink-0">
+              <Icon name="copy" size="xs" tone="muted" />
+            </View>
+          </BaseButton>
+          <If when={isServerRunning() && sup().registeredModels.includes(selectedModel().id)}>
+            <Button
+              testID="model-load-unload-btn"
+              size="sm"
+              variant="outline"
+              label={isSelectedLoaded() ? t("btnUnload") : t("btnLoad")}
+              disabled={selectedModelRuntimeState()?.state === "loading"}
+              onPress={() =>
+                void (isSelectedLoaded() ? unloadModel(selectedModel().id) : loadWeights())
+              }
+            />
+          </If>
+        </View>
+        <If
+          when={
+            !selectedModel().supportedEngines.includes("tensa") && selectedModel().compatibilityNote
+          }
+        >
+          {(note) => (
+            <View class="rounded-md bg-warning-soft px-2 py-1.5">
+              <Text class="text-[10.5px] text-warning">{note()}</Text>
+            </View>
+          )}
+        </If>
+        <SegmentedControl options={tabs()} value={workspaceTab()} onChange={setWorkspaceTab} />
+      </View>
+      <Scroll class="flex-1" contentClass="p-3 gap-2.5">
+        <If when={workspaceTab() === "speed"}>
+          <SpeedTab />
+        </If>
+        <If when={workspaceTab() === "config"}>
+          <ConfigTab />
+        </If>
+        <If when={workspaceTab() === "bench"}>
+          <BenchTab />
         </If>
       </Scroll>
     </View>

@@ -60,6 +60,7 @@ export interface BenchmarkMeasurement {
   memoryBytes: number;
   score: number;
   measuredAtMs: number;
+  latencyMs?: number;
 }
 
 export function defaultTuningForHardware(
@@ -335,7 +336,7 @@ export function recommendForHardware(
   goal: WorkloadGoal,
   currentTuning: TuningConfig,
 ): RecommendationReport {
-  const tensaRecTuning = defaultTuningForHardware(hw, model, goal);
+  const tensaRecTuning = { ...defaultTuningForHardware(hw, model, goal), memoryBudgetGib: currentTuning.memoryBudgetGib };
   const tensaEst = estimatePerformance(hw, model, tensaRecTuning);
   const activeEst = estimatePerformance(hw, model, currentTuning);
 

@@ -65,6 +65,7 @@ impl MetricsSource for Metrics {
 struct Backend {
     metrics: Arc<Metrics>,
     models: ModelManager,
+    live_ttls: LiveTtls,
     lanes: Arc<Semaphore>,
     work: BackgroundWorkTracker,
     shutdown: ShutdownSignal,
@@ -81,10 +82,17 @@ pub fn register(a: &Adapter, ctx: &HostRegistrationContext, reg: &mut AdapterReg
     let backend = Backend {
         metrics,
         models: ctx.models.clone(),
-        lanes: Arc::new(Semaphore::new(a.config.max_concurrency.max(1) as usize)),
+        lanes: Arc::new(Semaphore::new(
+            a.model_config.max_concurrency.max(1) as usize
+        )),
         work: ctx.work_tracker.clone(),
         shutdown: ctx.shutdown.clone(),
-        max_context: a.config.max_context as usize,
+        live_ttls: a.live_ttls.clone(),
+        max_context: match (a.model_config.max_context, a.native_context) {
+            (0, 0) => 131_072,
+            (0, native) => native as usize,
+            (limit, _) => limit as usize,
+        },
     };
     reg.chat_backend = Some(ChatBackendRegistration {
         canonical_id: a.id.clone(),
@@ -134,7 +142,10 @@ impl Backend {
         }
         let lease = match self
             .models
-            .acquire(&self.metrics.id, AcquireOptions::default())
+            .acquire(
+                &self.metrics.id,
+                acquire_options(&self.live_ttls, &self.metrics.id),
+            )
             .await
         {
             Ok(l) => l,
@@ -225,10 +236,11 @@ impl ChatBackend for Backend {
         self.respond(body, true).await
     }
     fn render_prometheus(&self) -> Option<String> {
-        Some(chat_metrics::single(
-            &format!("tensa_{}", self.family()),
+        Some(chat_metrics::render(std::iter::once((
+            self.metrics.id.as_str(),
+            self.family(),
             self.prometheus_samples()?,
-        ))
+        ))))
     }
     fn prometheus_samples(&self) -> Option<Samples> {
         let m = &self.metrics;

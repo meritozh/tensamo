@@ -24,7 +24,7 @@ import {
 } from "./src/store/appStore";
 import { resolvedLocale, t } from "./src/i18n";
 
-const PANEL_SIZE: Size = { width: 396, height: 680 };
+const PANEL_SIZE: Size = { width: 420, height: 700 };
 
 function anchorTopRight(size: Size): Point {
   const all = displays();

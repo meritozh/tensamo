@@ -1,4 +1,4 @@
-import { Scroll, Text, View, signal } from "nsh";
+import { Scroll, Text, View } from "nsh";
 import { Progress } from "nsh/base";
 import {
   Badge,
@@ -6,17 +6,14 @@ import {
   Card,
   IconButton,
   Input,
-  SegmentedBar,
   SegmentedControl,
   Select,
   Switch,
   type SelectOption,
 } from "../ui";
 import {
-  activeTuning,
   appVersion,
   autoStartEnabled,
-  autoUnloadEnabled,
   availableUpdate,
   cancelUpdateDownload,
   checkForAppUpdate,
@@ -36,13 +33,10 @@ import {
   magpieStatus,
   offlineMode,
   openUpdateDownloadUrl,
-  recommendation,
   refreshHardwareAndModels,
   restartServer,
-  selectedModel,
   setAppLocale,
   setAutoStartEnabled,
-  setAutoUnloadEnabled,
   setCustomMirrorUrl,
   setDownloadSource,
   setLazyLoadEnabled,
@@ -50,72 +44,22 @@ import {
   setOfflineMode,
   setScreen,
   setTheme,
-  setTtlSeconds,
-  settingsDirty,
+  globalSettingsDirty,
+  globalMemoryBudgetGib,
+  setGlobalMemoryBudgetGib,
   themeSetting,
   toggleLaunchAtLogin,
-  ttlSeconds,
   uninstallMagpiePlugin,
   updateDownloadPct,
   updateInstallQueued,
-  updateTuning,
   type DownloadSource,
   type ThemeSetting,
 } from "../store/appStore";
-import { formatBytes, formatTtl, localeSetting, t, type LocaleSetting } from "../i18n";
+import { localeSetting, t, type LocaleSetting } from "../i18n";
 
 export function SettingsScreen() {
   const avail = () => engineAvailability();
-  const tuning = () => activeTuning();
-  const mem = () => recommendation().active.memory;
   const mp = () => magpieStatus();
-
-  const contextOptions = (): SelectOption[] => {
-    const maxC = selectedModel().maxContext;
-    const steps = [0, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576].filter(
-      (v) => v === 0 || v <= maxC,
-    );
-    return steps.map((v) => ({
-      value: String(v),
-      label: v === 0 ? t("contextAuto") : `${Math.round(v / 1024)}K`,
-    }));
-  };
-
-  const TTL_PRESETS = [30, 60, 300, 600, 1800, 3600];
-  const ttlDraft = signal(String(ttlSeconds()));
-
-  const ttlPresetValue = () => {
-    const cur = ttlSeconds();
-    return TTL_PRESETS.includes(cur) ? String(cur) : "custom";
-  };
-
-  const ttlOptions = (): SelectOption[] => [
-    ...TTL_PRESETS.map((s) => ({ value: String(s), label: formatTtl(s) })),
-    { value: "custom", label: t("setTtlCustomTag") },
-  ];
-
-  const handleTtlPreset = (val: string) => {
-    if (val === "custom") return;
-    const secs = Number(val);
-    if (Number.isFinite(secs) && secs >= 1) {
-      ttlDraft.set(String(secs));
-      setTtlSeconds(secs);
-    }
-  };
-
-  const handleCustomTtl = (raw: string) => {
-    ttlDraft.set(raw);
-    const secs = Number.parseInt(raw, 10);
-    if (Number.isFinite(secs) && secs >= 1) {
-      setTtlSeconds(secs);
-    }
-  };
-
-  const concurrencyOptions: SelectOption[] = [1, 2, 4, 8].map((n) => ({
-    value: String(n),
-    label: String(n),
-  }));
-
   const localeOptions: SelectOption[] = [
     { value: "zh-Hans", label: "简体中文" },
     { value: "en", label: "English" },
@@ -175,11 +119,9 @@ export function SettingsScreen() {
 
       <Scroll class="flex-1" contentClass="p-2.5 gap-2.5">
         {/* Restart needed banner */}
-        <If when={settingsDirty() && isServerRunning()}>
+        <If when={globalSettingsDirty() && isServerRunning()}>
           <View class="flex-row items-center justify-between gap-2 rounded-(--radius-control) bg-warning-soft border border-warning/40 px-2.5 py-2 transition-colors duration-200 motion-reduce:transition-none">
-            <Text class="flex-1 text-[11px] font-medium text-warning">
-              {t("setRestartBanner")}
-            </Text>
+            <Text class="flex-1 text-[11px] font-medium text-warning">{t("setRestartBanner")}</Text>
             <Button
               label={t("btnRestart")}
               variant="primary"
@@ -211,128 +153,6 @@ export function SettingsScreen() {
           </View>
         </Card>
 
-        {/* Tensa Performance Knobs */}
-        <Card
-          title={`${t("setTuningGroup")} · ${selectedModel().name}`}
-          subtitle={`${formatBytes(mem().totalBytes)} / ${formatBytes(mem().budgetBytes)}`}
-        >
-          <SegmentedBar
-            ratio={Math.min(1, mem().ratio)}
-            tone={
-              mem().status === "overflow"
-                ? "danger"
-                : mem().status === "tight" || mem().status === "shorter"
-                  ? "warning"
-                  : "normal"
-            }
-            thin
-          />
-
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("contextLabel")}</Text>
-            <View class="w-32 shrink-0">
-              <Select
-                testID="context-select"
-                value={String(tuning().maxContext)}
-                options={contextOptions()}
-                onChange={(v) => updateTuning({ maxContext: Number(v) })}
-              />
-            </View>
-          </View>
-
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("setMaxConc")}</Text>
-            <View class="w-24 shrink-0">
-              <Select
-                value={String(tuning().maxConcurrency)}
-                options={concurrencyOptions}
-                onChange={(v) => updateTuning({ maxConcurrency: Number(v) })}
-              />
-            </View>
-          </View>
-
-          <Switch
-            checked={tuning().noVision}
-            label={t("setNoVision")}
-            onChange={(c) => updateTuning({ noVision: c })}
-          />
-
-          <View class="gap-2 pt-2 border-t border-border">
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaProfile")}</Text>
-              <View class="w-32 shrink-0">
-                <Select
-                  value={tuning().tensaProfile}
-                  options={[
-                    { value: "fast", label: "fast" },
-                    { value: "balanced", label: "balanced" },
-                    { value: "native", label: "native" },
-                    { value: "compact", label: "compact" },
-                  ]}
-                  onChange={(v) => {
-                    const profile = v as "fast" | "balanced" | "native" | "compact";
-                    const ramGb = hardware().totalMemoryBytes / 1e9;
-                    updateTuning({
-                      tensaProfile: profile,
-                      tensaDenseBits:
-                        profile === "native" ? "native" : profile === "balanced" ? "6" : "4",
-                      tensaPleResident: profile === "native" && ramGb >= 64,
-                    });
-                  }}
-                />
-              </View>
-            </View>
-
-            <Switch
-              checked={tuning().tensaMtp}
-              label={t("tensaMtp")}
-              onChange={(c) => updateTuning({ tensaMtp: c })}
-            />
-
-            <If when={tuning().tensaMtp}>
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaMtpDepth")}</Text>
-                <View class="w-24 shrink-0">
-                  <Select
-                    value={String(tuning().tensaMtpDepth)}
-                    options={[
-                      { value: "1", label: "K = 1" },
-                      { value: "2", label: "K = 2" },
-                      { value: "3", label: "K = 3" },
-                    ]}
-                    onChange={(v) =>
-                      updateTuning({ tensaMtpDepth: Number(v) as 1 | 2 | 3 })
-                    }
-                  />
-                </View>
-              </View>
-            </If>
-
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("tensaDenseBits")}</Text>
-              <View class="w-36 shrink-0">
-                <Select
-                  value={tuning().tensaDenseBits}
-                  options={[
-                    { value: "native", label: "native (8b)" },
-                    { value: "6", label: "6-bit" },
-                    { value: "4", label: "4-bit" },
-                  ]}
-                  onChange={(v) =>
-                    updateTuning({ tensaDenseBits: v as "native" | "6" | "4" })
-                  }
-                />
-              </View>
-            </View>
-
-            <Switch
-              checked={tuning().tensaPleResident}
-              label={t("tensaPleRes")}
-              onChange={(c) => updateTuning({ tensaPleResident: c })}
-            />
-          </View>
-        </Card>
-
         {/* Resident Daemon & Magpie Gateway */}
         <Card title={t("setMagpieGroup")}>
           <Switch
@@ -354,7 +174,9 @@ export function SettingsScreen() {
           <If when={mp().installed}>
             <View class="pt-2 border-t border-border gap-1.5">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("magpiePluginStatus")}</Text>
+                <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">
+                  {t("magpiePluginStatus")}
+                </Text>
                 <Badge
                   label={
                     mp().pluginInstalled && mp().pluginConnected
@@ -404,42 +226,19 @@ export function SettingsScreen() {
               onChange={(c) => setLazyLoadEnabled(c)}
             />
 
-            <Switch
-              testID="auto-unload-switch"
-              checked={autoUnloadEnabled()}
-              label={t("setAutoUnload")}
-              description={t("setAutoUnloadDesc")}
-              onChange={(c) => setAutoUnloadEnabled(c)}
-            />
-
-            <If when={autoUnloadEnabled()}>
-              <View class="gap-1.5 pl-1">
-                <View class="flex-row items-center justify-between gap-2">
-                  <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("setIdleUnload")}</Text>
-                  <View class="w-32 shrink-0">
-                    <Select
-                      testID="ttl-preset-select"
-                      value={ttlPresetValue()}
-                      options={ttlOptions()}
-                      onChange={handleTtlPreset}
-                    />
-                  </View>
-                </View>
-
-                <View class="flex-row items-center justify-between gap-2">
-                  <Text class="min-w-0 flex-1 text-[11.5px] text-foreground">{t("setTtlCustom")}</Text>
-                  <View class="w-24 shrink-0">
-                    <Input
-                      testID="ttl-seconds-input"
-                      value={ttlDraft()}
-                      monospace
-                      accessibilityLabel={t("setTtlCustom")}
-                      onChange={handleCustomTtl}
-                    />
-                  </View>
-                </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="flex-1 min-w-0 text-[11.5px] text-foreground">{t("gpuBudget")}</Text>
+              <View class="w-32">
+                <Select
+                  testID="memory-budget-select"
+                  value={String(globalMemoryBudgetGib())}
+                  options={[0, 4, 8, 12, 16, 24, 32, 36, 48, 64, 96, 128, 192, 256, 384, 512]
+                    .filter((n) => n * 1024 ** 3 <= hardware().totalMemoryBytes)
+                    .map((n) => ({ value: String(n), label: n ? n + " GiB" : t("contextAuto") }))}
+                  onChange={(v) => setGlobalMemoryBudgetGib(Number(v))}
+                />
               </View>
-            </If>
+            </View>
           </View>
         </Card>
 
@@ -591,7 +390,11 @@ export function SettingsScreen() {
                 </View>
               </If>
 
-              <If when={!downloadingUpdate() && !updateInstallQueued() && availableUpdate()?.canInstall}>
+              <If
+                when={
+                  !downloadingUpdate() && !updateInstallQueued() && availableUpdate()?.canInstall
+                }
+              >
                 <View class="flex-row items-center gap-1.5">
                   <Button
                     testID="update-restart-btn"
@@ -611,7 +414,9 @@ export function SettingsScreen() {
                 </View>
               </If>
 
-              <If when={!downloadingUpdate() && availableUpdate() && !availableUpdate()?.canInstall}>
+              <If
+                when={!downloadingUpdate() && availableUpdate() && !availableUpdate()?.canInstall}
+              >
                 <Button
                   testID="open-update-url-btn"
                   label={t("btnOpenDownload")}

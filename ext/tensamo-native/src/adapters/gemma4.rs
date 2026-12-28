@@ -23,7 +23,7 @@ pub const FAMILY: Family = Family {
     },
     load: |a, device| {
         let mut options = LoadOptions::default();
-        options.load_vision = !a.config.no_vision;
+        options.load_vision = !a.model_config.no_vision;
         let model = Gemma4ChatModel::load(device, &a.files.model_dir, options)?;
         Ok(Box::new(chat::Chat {
             bytes: model.memory_bytes() as u64,
