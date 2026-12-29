@@ -1,0 +1,13 @@
+# shipit project manifest for Tensamo (macOS NSH app).
+#
+# Commands:
+#   shipit dev                                                     # signed hot-reload dev session
+#   shipit ship --platform macos --channel development --install   # build, sign & install locally
+#   shipit ship --platform macos --channel developer-id            # build, sign, DMG, notarize & staple
+#   shipit setup --platform macos --channel developer-id           # configure GitHub Actions CI
+#   shipit release patch                                           # bump nsh.json version+build, tag & push
+
+[app.hooks]
+pre_build_macos = [
+  "./scripts/prepare-icon.sh macos",
+]

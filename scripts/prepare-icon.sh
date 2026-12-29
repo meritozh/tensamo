@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Stages the macOS HIG 1024x1024 squircle app icon at apple/build/app-icon.png
-# for `nsh package` and `apple-ship` pre_build_macos hooks.
+# for `nsh package` and `shipit` pre_build_macos hooks.
 set -euo pipefail
 
 FORCE="${FORCE:-0}"
-PLATFORM="${1:-${APPLE_SHIP_PLATFORM:-macos}}"
+PLATFORM="${1:-${SHIPIT_PLATFORM:-macos}}"
 
 if [[ "$PLATFORM" == "--force" || "$PLATFORM" == "-f" ]]; then
   FORCE=1
-  PLATFORM="${APPLE_SHIP_PLATFORM:-macos}"
+  PLATFORM="${SHIPIT_PLATFORM:-macos}"
 fi
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
